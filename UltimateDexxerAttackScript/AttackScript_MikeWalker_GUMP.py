@@ -1,6 +1,6 @@
 ### UO Ultimate Dexxer Attack Script GUMP by Mike|Walker ##########
 ### https://github.com/mike-walker-uo/uoscripts/tree/main/UltimateDexxerAttackScript
-### Version 1.42 last edit 01.11.2026 ###
+### Version 1.45 last edit 30.11.2026 ###
 ### Try to run at least Razor Enhanced Version 0.8.2.215 with fixed Skill Names ###
 ### SAVE THE SCRIPT AS .py file and add to the Python Script Section in Razor Enhanced ####
 
@@ -26,7 +26,7 @@ SLAYER_TOGGLE_WEAPON = 910020
 SLAYER_TOGGLE_TALISMAN = 910021
 SLAYER_WEAPON_ROW = 911000
 SLAYER_TALISMAN_ROW = 912000
-DRESS_NAME_ENTRY = 920001
+DRESS_NAME_ENTRY = 1  # GUMP text entry IDs are unsigned 16-bit.
 DF_STAM_ENTRY = 920002
 
 _active_tab = 'settings'
@@ -60,6 +60,7 @@ SETTINGS_KEYS = [
     "use_dresslist", "dresslist_name",
     "use_arcanefocus", "use_summonfeys", "fey_threshold",
     "use_immolatingweapon", "use_attuneweapon", "use_thunderstorm",
+    "use_giftoflife", "use_giftofrenewal",
     "use_df_lowstam", "df_stam_threshold",
     "use_eoo", "use_df", "use_cw", "use_holylight", "use_honor", "use_ca",
     "use_removecurse", "use_removepoison", "use_closewounds",
@@ -99,8 +100,10 @@ def save_settings(extra_data=None):
         with open(SETTINGS_FILE, 'w') as f:
             json.dump(data, f, indent=2)
         Player.HeadMessage(68, "Character settings saved!")
+        return True
     except Exception as e:
         Player.HeadMessage(30, "Save failed: %s" % str(e))
+        return False
 
 
 def prompt_target(message):
@@ -317,14 +320,15 @@ def SetNinjitsuAttack(sharedvalue):
 
 
 def gump_dresslist_name(gump_data):
-    try:
-        return str(Gumps.GetTextByID(gump_data, DRESS_NAME_ENTRY) or "").strip()
-    except:
-        return str(Misc.ReadSharedValue("dresslist_name") or "").strip()
+    text = Gumps.GetTextByID(gump_data, DRESS_NAME_ENTRY)
+    return None if text is None else str(text).strip()
 
 
 def save_dresslist_name(gump_data):
     name = gump_dresslist_name(gump_data)
+    if name is None:
+        Player.HeadMessage(30, "Dress List name was not received. Re-enter it and click Save.")
+        return
     Misc.SetSharedValue("dresslist_name", name)
     if not name and Misc.ReadSharedValue("use_dresslist") == 1:
         Misc.SetSharedValue("use_dresslist", 0)
@@ -344,6 +348,8 @@ def toggle_dresslist(gump_data):
         return
 
     name = gump_dresslist_name(gump_data)
+    if name is None:
+        name = str(Misc.ReadSharedValue("dresslist_name") or "").strip()
     if not name:
         Player.HeadMessage(30, "Enter and save a Dress List name first")
         return
@@ -402,12 +408,45 @@ def set_target_ignored(ignore):
         Misc.UnIgnoreObject(mob)
         message = "Removed permanent ignore: %s [0x%X]" % (name, serial)
 
-    save_settings({
+    changes = {
         "ignored_mob_serials": sorted(serials),
         "ignored_mob_labels": labels,
-    })
-    bump_ignore_revision()
-    Player.HeadMessage(68, message)
+    }
+    if ignore:
+        attack_serials = normalized_serials(data.get("attack_list_serials", []))
+        if int(serial) in attack_serials:
+            attack_serials.remove(int(serial))
+            changes["attack_list_serials"] = sorted(attack_serials)
+    if save_settings(changes):
+        bump_ignore_revision()
+        Player.HeadMessage(68, message)
+
+
+def toggle_attack_list_target():
+    serial = prompt_target("Select a mobile to add to or remove from the attack list")
+    if serial is None or serial <= 0:
+        return
+    mob = Mobiles.FindBySerial(serial)
+    if not mob or mob.Serial == Player.Serial:
+        Player.HeadMessage(30, "Select a mobile other than yourself")
+        return
+
+    data = load_character_data()
+    serials = normalized_serials(data.get("attack_list_serials", []))
+    if serial in serials:
+        serials.remove(serial)
+        message = "Removed from attack list"
+    elif (mob.Deleted or mob.IsGhost or Friend.IsFriend(serial) or
+          any(pet.Serial == serial for pet in Player.Pets)):
+        Player.HeadMessage(30, "Select another living mobile")
+        return
+    else:
+        serials.add(int(serial))
+        message = "Added to attack list"
+
+    if save_settings({"attack_list_serials": sorted(serials)}):
+        bump_ignore_revision()
+        Player.HeadMessage(68, "%s: %s [0x%X]" % (message, mob.Name or "Mobile", serial))
  
 
 def mySort(e):
@@ -571,6 +610,11 @@ sections = {
                 'buttontype':"ignoretarget",
                 'tooltip':"Target one specific mobile. Its serial is ignored immediately and saved for this character.",
                 },
+            'Attack List':
+                {
+                'buttontype':"attacklisttarget",
+                'tooltip':"Select one mobile to add to normal combat even if ignored. Select it again to remove it. Saved per character.",
+                },
             'Unignore Target':
                 {
                 'buttontype':"unignoretarget",
@@ -615,6 +659,24 @@ sections = {
                 'sharedvalue':"use_attuneweapon",
                 'task':SetSharedValue,
                 'tooltip':"this feature will cast Attunement to have a (depleting) shield against physical damage",
+                },
+                'GiftOfLife':
+                {
+                'buttontype':"setsharedvalue",
+                'skillCheck':'Spellweaving',
+                'skillValue':38,
+                'sharedvalue':"use_giftoflife",
+                'task':SetSharedValue,
+                'tooltip':"Keep Gift of Life active on yourself outside combat. Requires 38 Spellweaving.",
+                },
+                'GiftOfRenewal':
+                {
+                'buttontype':"setsharedvalue",
+                'skillCheck':'Spellweaving',
+                'skillValue':0,
+                'sharedvalue':"use_giftofrenewal",
+                'task':SetSharedValue,
+                'tooltip':"Cast Gift of Renewal on yourself outside combat for healing over time. 180s between attempts.",
                 },
                 'Thunderstorm':
                 {
@@ -724,7 +786,7 @@ sections = {
                 'skillValue':25,
                 'sharedvalue':"use_confidence",
                 'task':SetSharedValue,
-                'tooltip':"this feature will cast Confidence if you are hit",
+                'tooltip':"Cast Confidence at 90% HP or lower, while Confidence and Evasion are inactive.",
                 },
                 'Evasion':
                 {
@@ -1425,6 +1487,9 @@ def buttoncheck(gumpId):
 
     elif btype == 'unignoretarget':
         set_target_ignored(False)
+
+    elif btype == 'attacklisttarget':
+        toggle_attack_list_target()
 
     # ── Toggle shared value ──────────────────────────────────────────────────
     elif btype == 'setsharedvalue':

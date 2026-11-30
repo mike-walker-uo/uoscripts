@@ -182,6 +182,16 @@ class CombatFlowTests(unittest.TestCase):
         self.assertIsNone(self.ns['_flow']['cursor'])
         self.assertEqual(self.shared['attack_cursor_owner'], '')
 
+    def test_honor_cursor_uses_honor_range_not_attack_range(self):
+        mob = self.mob(distance=9)
+        self.ns['sv'].update(attackrange=7, honordistance=10)
+        self.assertTrue(self.ns['start_cursor']('honor', mob, lambda: None))
+        self.cursor = True
+        self.tick()
+        self.ns['service_cursor']()
+        self.assertEqual(self.calls, [('target', mob.Serial)])
+        self.assertEqual(self.ns['_flow']['honor_target'], mob.Serial)
+
     def test_honor_rechecks_full_hp_before_targeting(self):
         mob = self.mob()
         self.ns['start_cursor']('honor', mob, lambda: None)
@@ -220,6 +230,39 @@ class CombatFlowTests(unittest.TestCase):
         self.assertIsNone(self.ns['_flow']['cursor'])
         self.assertEqual(self.shared['attack_cursor_owner'], '')
 
+    def test_spellweaving_gifts_wait_for_skill_and_target_self(self):
+        self.ns['sv'].update(use_giftoflife=1, use_giftofrenewal=1)
+        skill = [37.9]
+        self.player.GetSkillValue = lambda name: skill[0]
+        self.ns.update(_cached_castpause=250, calc_castspeed_chiv_sw=lambda ms: ms,
+                       Spells=Obj(CastSpellweaving=lambda spell: self.calls.append(('cast', spell))))
+        self.ns['Target'].HasTarget = lambda flag=None: (
+            bool(self.cursor) if flag is None else self.cursor == flag)
+        self.cursor = 'Harmful'
+        self.ns['maintain_spellweaving_gifts']()
+        self.assertEqual(self.calls, [])
+        self.cursor = False
+        self.ns['maintain_spellweaving_gifts']()
+        self.assertEqual(self.calls, [('cast', 'Gift Of Renewal')])
+        self.assertEqual(self.timers['giftofrenewal'], 180000)
+        self.tick(3000)
+        self.cursor = 'Beneficial'
+        self.timers['attack_external_target_busy'] = self.now + 50
+        self.ns['service_cursor']()
+        self.assertEqual(len(self.calls), 1)
+        self.tick(100)
+        self.ns['service_cursor']()
+        self.assertEqual(self.calls[-1], ('target', self.player.Serial))
+        self.tick(250)
+        skill[0] = 38
+        self.ns['maintain_spellweaving_gifts']()
+        self.assertEqual(self.calls[-1], ('cast', 'Gift Of Life'))
+        self.tick(4000)
+        self.cursor = 'Beneficial'
+        self.ns['service_cursor']()
+        self.assertEqual(self.calls[-1], ('target', self.player.Serial))
+        self.assertIsNone(self.ns['_flow']['cursor'])
+
     def test_defensive_cast_wins_over_optional_buff(self):
         def attempt(name):
             self.ns['cast_action'](lambda spell: self.calls.append(spell), name)
@@ -228,6 +271,51 @@ class CombatFlowTests(unittest.TestCase):
         self.assertEqual(self.calls, ['Evasion'])
         self.tick(250)
         self.assertTrue(self.ns['cast_action'](lambda spell: self.calls.append(spell), 'Divine Fury'))
+
+    def test_confidence_at_90_percent_with_evasion_on_or_off(self):
+        for evasion_enabled in (0, 1):
+            with self.subTest(evasion_enabled=evasion_enabled):
+                self.setUp()
+                self.ns['sv'].update(use_confidence=1, use_evasion=evasion_enabled)
+                self.ns['Spells'] = Obj(CastBushido=lambda spell, *args: self.calls.append(spell))
+                self.ns.update(calc_castspeed_chiv_sw=lambda ms: ms, _cached_castpause=0)
+                self.player.HitsMax = 100
+                rotation = (self.ns['evasion'], self.ns['checkhits'])
+
+                self.player.Hits = 91
+                self.ns['run_spell_priority'](rotation)
+                self.assertEqual(self.calls, [])
+
+                self.player.Hits = 90
+                self.ns['run_spell_priority'](rotation)
+                self.assertEqual(self.calls, ['Confidence'])
+
+    def test_confidence_retries_when_cast_does_not_apply(self):
+        self.ns['sv']['use_confidence'] = 1
+        self.ns['Spells'] = Obj(CastBushido=lambda spell, *args: self.calls.append(spell))
+        self.ns.update(calc_castspeed_chiv_sw=lambda ms: ms, _cached_castpause=0)
+        self.player.Hits, self.player.HitsMax = 80, 100
+        self.ns['checkhits']()
+        for _ in range(4):
+            self.tick(1000)
+            self.ns['checkhits']()
+        self.assertEqual(self.calls, ['Confidence', 'Confidence'])
+
+    def test_confidence_casts_after_evasion_buff_expires(self):
+        self.ns['sv'].update(use_confidence=1, use_evasion=1)
+        self.ns['Spells'] = Obj(CastBushido=lambda spell, *args: self.calls.append(spell))
+        self.ns.update(calc_castspeed_chiv_sw=lambda ms: ms, _cached_castpause=0)
+        self.player.Hits, self.player.HitsMax = 60, 100
+        rotation = (self.ns['evasion'], self.ns['checkhits'])
+        self.ns['run_spell_priority'](rotation)
+        self.buffs.add('Evasion')
+        self.tick(1000)
+        self.ns['run_spell_priority'](rotation)
+        self.assertEqual(self.calls, ['Evasion'])
+        self.buffs.clear()
+        self.tick(5000)
+        self.ns['run_spell_priority'](rotation)
+        self.assertEqual(self.calls, ['Evasion', 'Confidence'])
 
     def test_only_one_attack_ability_per_tick(self):
         self.hands['RightHand'] = self.item()
@@ -295,9 +383,15 @@ class CombatFlowTests(unittest.TestCase):
     def test_dead_or_out_of_range_target_is_replaced(self):
         first, second = self.mob(2), self.mob(3)
         self.ns['select_combat_target']([(first, 1)], set())
-        first.Hits = 0
+        first.Deleted = True
         self.assertIs(self.ns['select_combat_target']([(first, 1), (second, 2)], set()), second)
         self.assertEqual(self.ns['select_combat_target']([(second, 20), (self.mob(4), 1)], set()).Serial, 4)
+
+    def test_zero_hp_bar_is_selectable_but_ghost_is_not(self):
+        mob = self.mob(hp=0)
+        self.assertIs(self.ns['select_combat_target']([(mob, 1)], set()), mob)
+        mob.IsGhost = True
+        self.assertIsNone(self.ns['select_combat_target']([(mob, 1)], set()))
 
     def test_unknown_hp_target_can_still_be_engaged(self):
         mob = self.mob()

@@ -135,9 +135,15 @@ class MoveCloserTests(unittest.TestCase):
         self.mob.Deleted = True
         self.ns['auto_move_closer'](self.mob)
         self.mob.Deleted = False
-        self.mob.Hits = 0
+        self.mob.IsGhost = True
         self.ns['auto_move_closer'](self.mob)
         self.assertEqual(self.scans, [])
+
+    def test_zero_hp_bar_does_not_prevent_approach(self):
+        self.ns['sv']['use_auto_move_closer'] = 1
+        self.mob.Hits = 0
+        self.ns['auto_move_closer'](self.mob)
+        self.assertEqual(self.calls, [('run', 'East')])
 
     def test_diagonal_step_and_no_step_onto_target(self):
         self.ns['sv']['use_auto_move_closer'] = 1

@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.45 - 2026-11-30
+
+### Fixed
+
+- Continue attacking living mobs and bosses when the client reports 0 HP.
+- Honor detects mobs beyond AttackRange up to HonorRange and caps the first-shot wait at one second.
+- Dress List names save correctly from the GUMP.
+
+### Changed
+
+- Archers switch to closer mobs of the same priority.
+- Confidence triggers at 90% HP or lower and retries after a failed cast.
+- Lesser Hiryus are eligible targets and Gamans are ignored by default.
+
+### Added
+
+- Per-character Attack List overrides for individual mobs.
+- Opt-in self-cast Gift of Life and Gift of Renewal outside combat.
+
 ## 1.42 - 2026-11-01
 
 ### Changed

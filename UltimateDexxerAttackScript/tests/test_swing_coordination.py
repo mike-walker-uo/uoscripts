@@ -350,12 +350,40 @@ class SwingCoordinationTests(unittest.TestCase):
         self.assertEqual(controller['combat_target_serial'], adjacent.Serial)
         self.assertEqual(self.world.shared['attack_controller_target'], adjacent.Serial)
 
-    def test_ranged_build_keeps_existing_target_with_adjacent_enemy(self):
+    def test_ranged_build_switches_when_enemy_moves_closer(self):
         self.ns['_is_ranged_build'] = True
-        distant, adjacent = self.world.mob(2, 6), self.world.mob(3, 1)
-        self.ns['select_combat_target']([(distant, 6)], set())
-        self.world.tick(200)
-        self.assertIs(self.ns['select_combat_target']([(distant, 6), (adjacent, 1)], set()), distant)
+        select = self.ns['select_combat_target']
+        for smart in (0, 1):
+            with self.subTest(smart=smart):
+                self.ns['sv']['use_smart_target'] = smart
+                current, approaching = self.world.mob(2, 6), self.world.mob(3, 8)
+                self.ns['engage_target'](select([(current, 6), (approaching, 8)], set()))
+                self.world.tick(100)
+                current.Hits = 99
+                self.assertIs(select([(approaching, 6), (current, 6)], set()), current)
+                self.world.tick(100)
+                chosen = select([(current, 6), (approaching, 5)], set())
+                self.assertIs(chosen, approaching)
+                self.ns['engage_target'](chosen)
+                self.assertEqual(self.calls[-1], ('attack', approaching.Serial))
+
+    def test_ranged_build_keeps_higher_priority_caster(self):
+        self.ns['_is_ranged_build'] = True
+        self.ns['sv']['use_smart_target'] = 1
+        caster, approaching = self.world.mob(2, 6, body=10), self.world.mob(3, 2)
+        select = self.ns['select_combat_target']
+        self.assertIs(select([(caster, 6)], set()), caster)
+        self.assertIs(select([(caster, 6), (approaching, 2)], set()), caster)
+
+    def test_ranged_build_does_not_bounce_back_to_stalled_closer_target(self):
+        self.ns['_is_ranged_build'] = True
+        near, far = self.world.mob(2, 3), self.world.mob(3, 5)
+        select = self.ns['select_combat_target']
+        self.assertIs(select([(near, 3), (far, 5)], set()), near)
+        self.world.tick(8000)
+        self.assertIs(select([(near, 3), (far, 5)], set()), far)
+        self.world.tick(100)
+        self.assertIs(select([(near, 3), (far, 5)], set()), far)
 
 
 if __name__ == '__main__':

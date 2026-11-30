@@ -121,10 +121,9 @@ class CombatReviewTests(unittest.TestCase):
         self.ns['run_tick']()
         self.assertIn(('honor', 3), self.calls)
         self.assertIn(('fight', 1), self.calls)
-        self.assertIn(('message', 'Honor mob: 3'), self.calls)
+        self.assertIn(('message', 'Honor target sent: 3'), self.calls)
 
         self.calls.clear()
-        self.timers.pop('honorattempt')
         distances.update({2: 11, 3: 12})
         self.ns['run_tick']()
         self.assertFalse(any(call[0] == 'honor' for call in self.calls))
@@ -134,6 +133,69 @@ class CombatReviewTests(unittest.TestCase):
         self.ns['_is_ranged_build'] = True
         self.ns['_victims_cache'] = [mobs[1]]
         return mobs[1], distances, cursor
+
+    def test_honor_scans_and_targets_beyond_attack_range(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        distances[mob.Serial] = 9
+        self.ns['sv'].update(attackrange=7, honordistance=10)
+        self.timers['checks'] = 10000
+        self.ns['_IDLE_PAUSE_EXTRA'] = 250
+        self.ns['run_tick']()
+        self.assertIn(('virtue', 'Honor'), self.calls)
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+        cursor[0] = True
+        self.now = 200
+        self.ns['run_tick']()
+        self.assertIn(('honor', mob.Serial), self.calls)
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+
+    def test_idle_honor_does_not_retarget_living_honored_mob(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        self.ns['sv'].update(attackrange=7, honordistance=10)
+        distances[mob.Serial] = 9
+        self.timers['checks'] = 10000
+        self.ns['_IDLE_PAUSE_EXTRA'] = 250
+        self.ns['Mobiles'] = Obj(FindBySerial=lambda serial: mob)
+        self.ns['run_tick']()
+        cursor[0] = True
+        self.ns['Player'].BuffsExist = lambda name: name == 'Honored'
+        self.now = 200
+        self.ns['run_tick']()
+        self.now = 1200
+        self.ns['run_tick']()
+        self.assertEqual(self.calls.count(('virtue', 'Honor')), 1)
+        self.assertEqual(self.calls.count(('honor', mob.Serial)), 1)
+
+    def test_honor_range_expands_scan_without_expanding_attack_range(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        self.ns['sv'].update(attackrange=7, honordistance=10, attack_blue_changelings=0)
+        distances[mob.Serial] = 9
+        self.timers.pop('mobscan')
+        self.timers['checks'] = 10000
+        self.ns['_IDLE_PAUSE_EXTRA'] = 250
+        self.ns['mobs_list'] = lambda radius: self.calls.append(('scan', radius)) or [mob]
+        self.ns['run_tick']()
+        self.assertIn(('scan', 10), self.calls)
+        self.assertIn(('virtue', 'Honor'), self.calls)
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+
+    def test_previous_honor_gone_allows_next_target_with_buff_still_active(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        self.ns['_flow']['honor_target'] = 999
+        self.ns['Player'].BuffsExist = lambda name: name == 'Honored'
+        self.ns['Mobiles'] = Obj(FindBySerial=lambda serial: None)
+        self.ns['run_tick']()
+        self.assertIn(('virtue', 'Honor'), self.calls)
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+
+    def test_previous_honor_alive_does_not_retarget_when_buff_is_active(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        self.ns['_flow']['honor_target'] = 999
+        self.ns['Player'].BuffsExist = lambda name: name == 'Honored'
+        self.ns['Mobiles'] = Obj(FindBySerial=lambda serial: Obj(Deleted=False, IsGhost=False))
+        self.ns['run_tick']()
+        self.assertNotIn(('virtue', 'Honor'), self.calls)
+        self.assertIn(('fight', mob.Serial), self.calls)
 
     def test_archer_honors_before_first_attack_and_optional_buffs(self):
         mob, distances, cursor = self.prepare_archer_honor_tick()
@@ -150,6 +212,100 @@ class CombatReviewTests(unittest.TestCase):
         self.assertLess(self.calls.index(('honor', mob.Serial)),
                         self.calls.index(('fight', mob.Serial)))
         self.assertIn(('buff',), self.calls)
+
+    def test_unknown_hp_requests_stats_and_waits_before_archer_attack(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        mob.Hits = mob.HitsMax = 0
+        self.ns['Mobiles'] = Obj(WaitForStats=lambda serial, delay: self.calls.append(('stats', serial, delay)))
+        self.ns['run_tick']()
+        self.assertIn(('stats', mob.Serial, 0), self.calls)
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+        mob.Hits = mob.HitsMax = 100
+        self.now = 200
+        self.ns['run_tick']()
+        self.assertIn(('virtue', 'Honor'), self.calls)
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+
+    def test_ready_honor_cursor_is_submitted_in_same_tick(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        def invoke(name):
+            self.calls.append(('virtue', name))
+            cursor[0] = True
+        self.ns['Player'].InvokeVirtue = invoke
+        self.ns['run_tick']()
+        self.assertLess(self.calls.index(('honor', mob.Serial)),
+                        self.calls.index(('fight', mob.Serial)))
+
+    def test_stats_and_honor_cursor_share_one_opening_deadline(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        mob.Hits = mob.HitsMax = 0
+        self.ns['Mobiles'] = Obj(WaitForStats=lambda serial, delay: None)
+        self.ns['run_tick']()
+        mob.Hits = mob.HitsMax = 100
+        self.now = 900
+        self.ns['run_tick']()
+        self.assertIn(('virtue', 'Honor'), self.calls)
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+        self.now = 1000
+        self.ns['run_tick']()
+        self.assertIn(('fight', mob.Serial), self.calls)
+
+    def test_unknown_hp_wait_is_bounded_when_stats_do_not_arrive(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        mob.Hits = mob.HitsMax = 0
+        self.ns['Mobiles'] = Obj(WaitForStats=lambda serial, delay: self.calls.append(('stats', serial, delay)))
+        self.ns['run_tick']()
+        self.now = 999
+        self.ns['run_tick']()
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+        self.now = 1000
+        self.ns['run_tick']()
+        self.assertIn(('fight', mob.Serial), self.calls)
+        self.assertNotIn(('virtue', 'Honor'), self.calls)
+
+    def test_unknown_hp_outside_attack_range_requests_stats_for_honor(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        mob.Hits = mob.HitsMax = 0
+        distances[mob.Serial] = 9
+        self.ns['sv'].update(attackrange=7, honordistance=10)
+        self.timers['checks'] = 10000
+        self.ns['_IDLE_PAUSE_EXTRA'] = 250
+        self.ns['Mobiles'] = Obj(WaitForStats=lambda serial, delay: self.calls.append(('stats', serial, delay)))
+        self.ns['run_tick']()
+        self.assertIn(('stats', mob.Serial, 0), self.calls)
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+        mob.Hits = mob.HitsMax = 100
+        self.now = 200
+        self.ns['run_tick']()
+        self.assertIn(('virtue', 'Honor'), self.calls)
+
+    def test_busy_cursor_does_not_let_archer_fire_before_honor(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        cursor[0] = True
+        self.ns['run_tick']()
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+        cursor[0] = False
+        self.now = 200
+        self.ns['run_tick']()
+        self.assertIn(('virtue', 'Honor'), self.calls)
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+
+    def test_spell_lock_does_not_let_archer_fire_before_honor(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        self.timers['spells'] = 500
+        self.ns['run_tick']()
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+        self.now = 600
+        self.ns['run_tick']()
+        self.assertIn(('virtue', 'Honor'), self.calls)
+        self.assertNotIn(('fight', mob.Serial), self.calls)
+
+    def test_already_attacked_ranged_target_is_not_honored_late(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        self.ns['_flow']['last_attack'] = mob.Serial
+        self.ns['run_tick']()
+        self.assertNotIn(('virtue', 'Honor'), self.calls)
+        self.assertIn(('fight', mob.Serial), self.calls)
 
     def test_missing_honor_cursor_delays_archer_at_most_one_second(self):
         mob, distances, cursor = self.prepare_archer_honor_tick()
@@ -179,11 +335,11 @@ class CombatReviewTests(unittest.TestCase):
         self.assertNotIn(('honor', mob.Serial), self.calls)
         self.assertFalse(cursor[0])
 
-    def test_existing_archer_attack_continues_during_honor(self):
+    def test_existing_archer_attack_does_not_attempt_late_honor(self):
         mob, distances, cursor = self.prepare_archer_honor_tick()
         self.ns['_flow']['last_attack'] = mob.Serial
         self.ns['run_tick']()
-        self.assertIn(('virtue', 'Honor'), self.calls)
+        self.assertNotIn(('virtue', 'Honor'), self.calls)
         self.assertIn(('fight', mob.Serial), self.calls)
 
     def test_damaged_current_target_keeps_fighting_while_next_mob_is_honored(self):
@@ -209,8 +365,16 @@ class CombatReviewTests(unittest.TestCase):
         self.ns['run_tick']()
         self.assertIn(('fight', mob.Serial), self.calls)
 
+    def test_combat_still_attacks_living_target_with_zero_hp_bar(self):
+        mob, distances, cursor = self.prepare_archer_honor_tick()
+        mob.Hits = 0
+        mob.HitsMax = 100
+        self.ns['sv']['use_honor'] = 0
+        self.ns['run_tick']()
+        self.assertIn(('fight', mob.Serial), self.calls)
+
     def test_honor_off_or_busy_cursor_does_not_delay_attack(self):
-        for reason in ('off', 'cursor', 'spells', 'honored', 'unknown_hp'):
+        for reason in ('off', 'honored'):
             with self.subTest(reason=reason):
                 self.setUp()
                 mob, distances, cursor = self.prepare_archer_honor_tick()

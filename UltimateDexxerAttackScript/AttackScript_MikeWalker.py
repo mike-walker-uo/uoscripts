@@ -1,6 +1,6 @@
 ### UO Ultimate Dexxer Attack Script by Mike|Walker ##########
 ### https://github.com/mike-walker-uo/uoscripts/tree/main/UltimateDexxerAttackScript
-### Version 1.42 last edit 01.11.2026 ###
+### Version 1.45 last edit 30.11.2026 ###
 ### Try to run at least Razor Enhanced Version 0.8.2.215 with fixed Skill Names ###
 ### SAVE THE SCRIPT AS .py file and add to the Python Script Section in Razor Enhanced ####
 
@@ -27,6 +27,7 @@ DEFAULT_LOOTBAG_SERIAL = 0
 
 ignored_mob_names = set()
 ignored_mob_serials = set()
+attack_list_serials = set()
 ignored_summon_names = set()
 
 SETTINGS_KEYS = [
@@ -40,6 +41,7 @@ SETTINGS_KEYS = [
     "use_dresslist", "dresslist_name",
     "use_arcanefocus", "use_summonfeys", "fey_threshold",
     "use_immolatingweapon", "use_attuneweapon", "use_thunderstorm",
+    "use_giftoflife", "use_giftofrenewal",
     "use_df_lowstam", "df_stam_threshold",
     "use_eoo", "use_df", "use_cw", "use_holylight", "use_honor", "use_ca",
     "use_removecurse", "use_removepoison", "use_closewounds",
@@ -129,8 +131,18 @@ def save_settings():
     except Exception as e:
         Player.HeadMessage(30, "Save failed: %s" % str(e))
 
+def saved_mobile_serials(data, key):
+    serials = set()
+    for serial in data.get(key) or []:
+        try:
+            serials.add(int(serial))
+        except (TypeError, ValueError):
+            pass
+    return serials
+
+
 def load_settings():
-    global ignored_mob_names, ignored_mob_serials, ignored_summon_names
+    global attack_list_serials
     try:
         source_file = SETTINGS_FILE
         imported_legacy = False
@@ -152,11 +164,8 @@ def load_settings():
                 if str(name).strip()
             )
             ignored_mob_serials.clear()
-            for serial in data.get("ignored_mob_serials", []):
-                try:
-                    ignored_mob_serials.add(int(serial))
-                except:
-                    pass
+            ignored_mob_serials.update(saved_mobile_serials(data, "ignored_mob_serials"))
+            attack_list_serials = saved_mobile_serials(data, "attack_list_serials")
             ignored_summon_names.clear()
             ignored_summon_names.update(
                 str(name).strip().lower()
@@ -235,6 +244,8 @@ Misc.SetSharedValue("fey_threshold",3)
 Misc.SetSharedValue("use_immolatingweapon",0)
 #if you use attune weapon (absorb phys dmg)
 Misc.SetSharedValue("use_attuneweapon",0)
+Misc.SetSharedValue("use_giftoflife",0)
+Misc.SetSharedValue("use_giftofrenewal",0)
 #if you use thunderstorm spellweaving spell
 Misc.SetSharedValue("use_thunderstorm",0)
 #if you want to adjust the delay/lag of some cast time calculation, delay in ms
@@ -344,7 +355,7 @@ for ignored_serial in serialsToIgnore:
 _ignore_revision = Misc.ReadSharedValue("attack_ignore_revision")
 
 def refresh_persistent_ignores():
-    global _ignore_revision
+    global _ignore_revision, attack_list_serials
     revision = Misc.ReadSharedValue("attack_ignore_revision")
     if revision == _ignore_revision:
         return
@@ -352,12 +363,8 @@ def refresh_persistent_ignores():
     try:
         with open(SETTINGS_FILE, 'r') as f:
             data = json.load(f)
-        updated = set()
-        for serial in data.get("ignored_mob_serials", []):
-            try:
-                updated.add(int(serial))
-            except:
-                pass
+        updated = saved_mobile_serials(data, "ignored_mob_serials")
+        attack_list_serials = saved_mobile_serials(data, "attack_list_serials")
     except:
         return
 
@@ -370,6 +377,7 @@ def refresh_persistent_ignores():
     _ignore_revision = revision
 # List provided by BigDa
 mobileIDsToIgnore = {
+    0x00F8,  # gaman
     0x00C9,  # cat
     0x00D0,  # chicken
     0x00D8,  # cow
@@ -423,7 +431,6 @@ mobileIDsToIgnore = {
     0x0050,  # toad (giant)
     0x0051,  # bullfrog
     
-    0x00F3,  # mountain goat
     
     
     0x0002,  # brown bear (variant)
@@ -448,7 +455,8 @@ mobileIDsToIgnore = {
 use_honor_fix = 0 #clear Honor if its still exiting without mobs around
 _flow = {
     'weapon': 'EQUIPPED', 'equipment': None, 'cursor': None, 'cursor_watch': None,
-    'target': 0, 'target_hits': None, 'target_distance': None,
+    'target': 0, 'target_hits': None, 'target_distance': None, 'honor_target': 0,
+    'honor_opening_target': 0, 'ranged_stalled_target': 0,
     'move_closer': False,
     'spell_used': False, 'ability_used': False, 'cursor_used': False,
     'combat': False, 'melee': False, 'blood_oath_whirlwind': False,
@@ -582,6 +590,8 @@ def refresh_sv():
     sv['fey_threshold']          = Misc.ReadSharedValue("fey_threshold")
     sv['use_immolatingweapon']   = Misc.ReadSharedValue("use_immolatingweapon")
     sv['use_attuneweapon']       = Misc.ReadSharedValue("use_attuneweapon")
+    sv['use_giftoflife']         = Misc.ReadSharedValue("use_giftoflife")
+    sv['use_giftofrenewal']      = Misc.ReadSharedValue("use_giftofrenewal")
     sv['use_thunderstorm']       = Misc.ReadSharedValue("use_thunderstorm")
     sv['use_dresslist']          = Misc.ReadSharedValue("use_dresslist")
     sv['dresslist_name']         = Misc.ReadSharedValue("dresslist_name")
@@ -684,6 +694,17 @@ def mobs_list (range):
     #fil.CheckLineOfSight = True
     fil.Friend = False
     mobs = Mobiles.ApplyFilter(fil)
+    if attack_list_serials:
+        mobs = list(mobs)
+        # Look up only the explicitly selected mobiles the normal filter skipped.
+        excluded = {mob.Serial for mob in mobs}
+        excluded.update(pet.Serial for pet in Player.Pets)
+        excluded.add(Player.Serial)
+        for serial in sorted(attack_list_serials - excluded):
+            mob = Mobiles.FindBySerial(serial)
+            if (mob and not mob.Deleted and not mob.IsGhost and
+                    0 <= Player.DistanceTo(mob) <= range and not Friend.IsFriend(serial)):
+                mobs.append(mob)
     accepted = []
     run_rare_check = (sv['use_checkforraremobs'] == 1 and
                       Timer.Check("rarecheck") == False)
@@ -706,7 +727,9 @@ def mobs_list (range):
                     Misc.ScriptStopAll(False)
                 rare_reported = True
         
-        if mob.IsHuman and mob.Notoriety == 6 and sv['attack_red_humans'] == 0:
+        if mob.Serial in attack_list_serials:
+            accepted.append(mob)
+        elif mob.IsHuman and mob.Notoriety == 6 and sv['attack_red_humans'] == 0:
             if sv['use_messages'] == 1 and Timer.Check("reds") == False:
                 Player.HeadMessage(40,"Ignore red: %s" % mob.Name)
                 Timer.Create("reds",3000)
@@ -738,7 +761,7 @@ def changelings(range):
     return [mob for mob in mobs if mob.Name == Player.Name]
 
 
-Player.HeadMessage(90,"Start Ultimate Attack Script by Mike|Walker") 
+Player.HeadMessage(90,"Start Ultimate Attack Script v1.45 by Mike|Walker")
 Player.HeadMessage(40,"Dont forget to start the GUMP script") 
 equippedweapon = Player.GetItemOnLayer('FirstValid')
 if not equippedweapon:
@@ -1306,7 +1329,7 @@ def start_cursor(kind, target, request, timeout=1000):
     _flow['cursor_used'] = True
     Misc.SetSharedValue("attack_cursor_owner", kind)
     Timer.Create('owned_cursor', timeout)
-    Timer.Create('owned_cursor_cleanup', timeout + 4000)
+    Timer.Create('owned_cursor_cleanup', timeout + (1000 if kind == 'honor' else 4000))
     try:
         request()
     except:
@@ -1320,6 +1343,18 @@ def service_cursor():
     job = _flow['cursor']
     if not job:
         return
+    kind = job['kind']
+    if kind in ('giftoflife', 'giftofrenewal'):
+        if not Timer.Check('owned_cursor'):
+            release_cursor()
+        elif (not Timer.Check('attack_external_target_busy') and
+              Misc.ReadSharedValue("attack_gump_targeting") != 1 and
+              Target.HasTarget('Beneficial')):
+            Target.TargetExecute(job['target'])
+            if not Target.HasTarget():
+                Timer.Create('spells', max(1, _cached_castpause))
+                release_cursor()
+        return
     if (Target.HasTarget('Beneficial') or
             Misc.ReadSharedValue("attack_gump_targeting") == 1):
         job['cancel'] = True
@@ -1327,18 +1362,17 @@ def service_cursor():
             release_cursor()
         return
     target = job['target']
-    kind = job['kind']
     valid = not target.Deleted
     if kind in ('honor', 'pet'):
         valid = (valid and sv['activeattack'] == 1 and
-                 Player.DistanceTo(target) <= sv['attackrange'] and
                  not Player.BuffsExist('Bload Oath (curse)'))
         if kind == 'honor':
             valid = (valid and sv['use_honor'] == 1 and target.HitsMax > 0 and
                      target.Hits == target.HitsMax and
                      Player.DistanceTo(target) <= min(sv['honordistance'], 12))
         else:
-            valid = valid and sv['use_pet_sync'] == 1
+            valid = (valid and sv['use_pet_sync'] == 1 and
+                     Player.DistanceTo(target) <= sv['attackrange'])
     else:
         valid = valid and item_is_in_backpack(target)
     if not valid or not Timer.Check('owned_cursor'):
@@ -1359,9 +1393,10 @@ def service_cursor():
     if kind == 'pet':
         _last_pet_target_serial = target.Serial
     elif kind == 'honor':
+        _flow['honor_target'] = target.Serial
         use_honor_fix = 0
         if not Timer.Check('spamhonor') and sv['use_messages'] == 1:
-            Player.HeadMessage(55, "Honor mob: %s" % target.Name)
+            Player.HeadMessage(55, "Honor target sent: %s" % target.Name)
             Timer.Create('spamhonor', 1500)
     release_cursor()
 
@@ -2060,17 +2095,18 @@ def removecurse():
             Timer.Create('spells',calc_castspeed_chiv_sw(1500) + _cached_castpause)
                     
 def checkhits():
-        if Player.Hits <= Player.HitsMax * 0.85 and sv['use_confidence'] == 1:
-            if not Player.BuffsExist('Evasion') and Timer.Check('confidence') == False and not Player.BuffsExist('Confidence') and not Player.Paralized and Timer.Check('spells') == False:
-                if sv['use_messages'] == 1:
-                    Player.HeadMessage(80,"Confidence!")
-                if not cast_action(Spells.CastBushido, "Confidence",False):
-                    return
-                Timer.Create('spells',calc_castspeed_chiv_sw(250) + _cached_castpause)
-                Timer.Create('confidence',4000)
-            if not Player.BuffsExist('Evasion') and Timer.Check('confidence') == True and not Player.BuffsExist('Confidence'):
-                Timer.Create('confidence',3000)
-                    
+    if (sv['use_confidence'] != 1 or Player.Hits > Player.HitsMax * 0.90 or
+            Player.BuffsExist('Evasion') or Player.BuffsExist('Confidence') or
+            Timer.Check('confidence')):
+        return
+    if not cast_action(Spells.CastBushido, 'Confidence', False):
+        return
+    Timer.Create('spells', calc_castspeed_chiv_sw(250) + _cached_castpause)
+    Timer.Create('confidence', 4000)
+    if sv['use_messages'] == 1:
+        Player.HeadMessage(80, "Confidence!")
+
+
 def evasion():
     if Player.Hits <= Player.HitsMax * 0.60 and sv['use_evasion'] == 1 and Timer.Check('evasion') == False and Player.Mana >= (10 - (10 * lmc)) and not Player.Paralized and Timer.Check('spells') == False:
         if not Player.BuffsExist('Confidence'):
@@ -2957,7 +2993,7 @@ def auto_move_closer(nearest):
             _is_ranged_build or nearest is None or nearest.Deleted):
         return
     if (not 1 < Player.DistanceTo(nearest) <= 3 or
-            (nearest.HitsMax > 0 and nearest.Hits <= 0) or
+            getattr(nearest, 'IsGhost', False) or
             not Player.Visible or Player.Paralized or
             Player.BuffsExist('Bload Oath (curse)') or
             Timer.Check('spells') or
@@ -3057,6 +3093,27 @@ def blood_oath_special_slot():
     return None
 
 
+def maintain_spellweaving_gifts():
+    for key, spell, skill, mana, cast_ms, cooldown in (
+            ('giftoflife', 'Gift Of Life', 38, 70, 4000, 6000),
+            ('giftofrenewal', 'Gift Of Renewal', 0, 24, 3000, 180000)):
+        if (sv.get('use_' + key) != 1 or Timer.Check(key) or Player.BuffsExist(spell) or
+                Player.Mana < int(mana * (1 - lmc)) or Player.GetSkillValue('Spellweaving') < skill):
+            continue
+        if Player.Paralized or not cursor_available():
+            return
+        cast_time = calc_castspeed_chiv_sw(cast_ms)
+        if start_cursor(key, Player.Serial, lambda: Spells.CastSpellweaving(spell),
+                        cast_time + 1000):
+            _flow['spell_used'] = True
+            Timer.Create(key, cooldown)
+            Timer.Create('spells', cast_time + _cached_castpause)
+            if sv['use_messages'] == 1:
+                Player.HeadMessage(68, spell + "!")
+            service_cursor()
+        return
+
+
 def run_spell_priority(actions):
     for action in actions:
         if _flow['spell_used'] or Timer.Check('spells'):
@@ -3077,7 +3134,7 @@ def combat_buffs():
 
 def select_combat_target(victims_dist, changeling_serials):
     candidates = [(m, d) for m, d in victims_dist
-                  if not m.Deleted and (m.HitsMax <= 0 or m.Hits > 0) and d <= sv['attackrange']]
+                  if not m.Deleted and not getattr(m, 'IsGhost', False) and d <= sv['attackrange']]
     if not candidates:
         _flow['target'] = 0
         return None
@@ -3091,8 +3148,14 @@ def select_combat_target(victims_dist, changeling_serials):
     current = next(((m, d) for m, d in candidates if m.Serial == _flow['target']), None)
     changelings = [(m, d) for m, d in candidates if m.Serial in changeling_serials]
     pool = changelings or candidates
-    challenger = (pick_target(pool) if sv['use_smart_target'] == 1 else
-                  min(pool, key=lambda md: (md[1] > 1, md[0].Hits if md[1] <= 1 else md[1]))[0])
+    if _is_ranged_build and Timer.Check('ranged_stall_retry'):
+        pool = [(m, d) for m, d in pool if m.Serial != _flow['ranged_stalled_target']] or pool
+    if sv['use_smart_target'] == 1:
+        challenger = pick_target(pool)
+    elif _is_ranged_build:
+        challenger = min(pool, key=lambda md: md[1])[0]
+    else:
+        challenger = min(pool, key=lambda md: (md[1] > 1, md[0].Hits if md[1] <= 1 else md[1]))[0]
     chosen = challenger
     if current:
         mob, distance = current
@@ -3100,16 +3163,22 @@ def select_combat_target(victims_dist, changeling_serials):
                     _flow['target_distance'] is None or distance < _flow['target_distance'])
         if progress:
             Timer.Create('target_progress', 8000)
-        same_priority = not changelings or mob.Serial in changeling_serials
-        if same_priority and sv['use_smart_target'] == 1:
-            # Compare threat tiers without letting distance alone churn targets.
-            same_priority = pick_target([(mob, 0), (challenger, 0)]) is mob
-        if same_priority:
+        keep_current = not changelings or mob.Serial in changeling_serials
+        if keep_current and sv['use_smart_target'] == 1:
+            keep_current = pick_target([(mob, 0), (challenger, 0)]) is mob
+        if keep_current and _is_ranged_build:
+            challenger_distance = next(d for m, d in pool if m is challenger)
+            keep_current = distance <= challenger_distance and any(m is mob for m, d in pool)
+        if keep_current:
             chosen = mob
             if not Timer.Check('target_progress'):
                 alternatives = [(m, d) for m, d in pool if m.Serial != mob.Serial]
                 if alternatives:
                     chosen = min(alternatives, key=lambda md: md[1])[0]
+                    if _is_ranged_build:
+                        # Give the fallback a chance to fire before revisiting the stalled mob.
+                        _flow['ranged_stalled_target'] = mob.Serial
+                        Timer.Create('ranged_stall_retry', 3000)
     distance = next(d for m, d in candidates if m.Serial == chosen.Serial)
     if chosen.Serial != _flow['target']:
         Timer.Create('target_progress', 8000)
@@ -3118,28 +3187,67 @@ def select_combat_target(victims_dist, changeling_serials):
 
 
 def prepare_honor(nearest, victims_dist):
-    if (sv['use_honor'] == 1 and
-            not Player.BuffsExist('Bload Oath (curse)') and
-            (not Player.BuffsExist('Honored') or use_honor_fix == 1) and
-            not Timer.Check('honorattempt')):
-        candidates = [(mob, distance) for mob, distance in victims_dist
-                      if 0 <= distance <= min(sv['honordistance'], 12) and
-                      mob.HitsMax > 0 and mob.Hits == mob.HitsMax]
-        if candidates:
-            # Give a fresh ranged attack target first claim before its arrow lands.
-            opening = next((mob for mob, distance in candidates
-                            if mob.Serial == nearest.Serial and _is_ranged_build and
-                            _flow['last_attack'] != nearest.Serial), None)
-            target = opening or min(candidates, key=lambda md: md[1])[0]
-            if start_cursor('honor', target, lambda: Player.InvokeVirtue("Honor")):
-                Timer.Create('honorattempt', 1000)
+    if sv['use_honor'] != 1 or Player.BuffsExist('Bload Oath (curse)'):
+        return False
+    honored = Player.BuffsExist('Honored')
+    previous_serial = _flow['honor_target']
+    if honored and not use_honor_fix:
+        if not previous_serial:
+            return False
+        previous = Mobiles.FindBySerial(previous_serial)
+        if previous is not None and not previous.Deleted and not getattr(previous, 'IsGhost', False):
+            return False
 
-    job = _flow['cursor']
-    # Poll across ticks for at most one second. Existing attacks and melee continue.
-    return bool(_is_ranged_build and not _flow['melee'] and
-                _flow['last_attack'] != nearest.Serial and job and
-                job['kind'] == 'honor' and job['target'].Serial == nearest.Serial and
-                not job.get('cancel') and Timer.Check('owned_cursor'))
+    honor_range = min(sv['honordistance'], 12)
+    eligible = [(mob, distance) for mob, distance in victims_dist
+                if 0 <= distance <= honor_range and
+                (not _is_ranged_build or mob.Serial != _flow['last_attack'])]
+    opening = next((mob for mob, distance in eligible
+                    if _is_ranged_build and not _flow['melee'] and nearest is not None
+                    and mob.Serial == nearest.Serial and mob.Serial != previous_serial
+                    and (mob.HitsMax <= 0 or mob.Hits == mob.HitsMax)), None)
+    if opening is not None:
+        if _flow['honor_opening_target'] != opening.Serial:
+            _flow['honor_opening_target'] = opening.Serial
+            Timer.Create('honor_opening_window', 1000)
+        if not Timer.Check('honor_opening_window'):
+            job = _flow['cursor']
+            if job and job['kind'] == 'honor' and job['target'].Serial == opening.Serial:
+                job['cancel'] = True
+            if sv['use_messages'] == 1:
+                Player.HeadMessage(33, 'Honor unavailable; attacking')
+            eligible = [(mob, distance) for mob, distance in eligible if mob.Serial != opening.Serial]
+            opening = None
+
+    if opening is not None and opening.HitsMax <= 0:
+        stats_target = opening
+    elif nearest is None:
+        unknown = [(mob, distance) for mob, distance in eligible if mob.HitsMax <= 0]
+        stats_target = min(unknown, key=lambda md: md[1])[0] if unknown else None
+    else:
+        stats_target = None
+    if stats_target is not None:
+        stats_timer = 'honor_stats_%X' % stats_target.Serial
+        if not Timer.Check(stats_timer):
+            Mobiles.WaitForStats(stats_target.Serial, 0)
+            Timer.Create(stats_timer, 1000)
+
+    candidates = [(mob, distance) for mob, distance in eligible
+                  if mob.HitsMax > 0 and mob.Hits == mob.HitsMax
+                  and (mob.Serial != previous_serial or not _is_ranged_build)]
+    if candidates:
+        target = opening if opening is not None and opening.HitsMax > 0 else None
+        if target is None:
+            target = min(candidates, key=lambda md: md[1])[0]
+        retry_timer = 'honor_retry_%X' % target.Serial
+        if not Timer.Check(retry_timer) and start_cursor(
+                'honor', target, lambda: Player.InvokeVirtue("Honor")):
+            Timer.Create(retry_timer, 1000)
+            # Use an immediately available cursor in the same tick.
+            service_cursor()
+
+    # HP and cursor share one deadline. A sent Honor target releases the shot.
+    return opening is not None and _flow['honor_target'] != opening.Serial
 
 
 def run_tick():
@@ -3158,30 +3266,36 @@ def run_tick():
     # Cache the mob scan (~200ms) — mobs_list runs a full Mobiles.ApplyFilter,
     # the loop's single most expensive call. Targeting stays responsive.
     if Timer.Check("mobscan") == False:
-        _victims_cache = mobs_list(sv['attackrange'])
+        scan_range = sv['attackrange']
+        if sv['activeattack'] == 1 and sv.get('use_honor', 0) == 1:
+            scan_range = max(scan_range, min(sv['honordistance'], 12))
+        _victims_cache = mobs_list(scan_range)
         if sv['attack_blue_changelings'] == 1:
             _changelings_cache = changelings(changelingrange)
         else:
             _changelings_cache = []
         Timer.Create("mobscan", 200)
-    # Drop dead/stale refs — cached list can hold mobs that died within the
-    # 200ms window; otherwise DistanceTo/Select on them can crash the script.
-    victims = [m for m in _victims_cache if m is not None and not m.Deleted
-               and (m.HitsMax <= 0 or m.Hits > 0)]
+    # HP bars can round to zero while a mob is alive. Drop deleted or ghost
+    # references; the next scan refreshes the remaining cached mobiles.
+    honor_victims = [m for m in _victims_cache if m is not None and not m.Deleted
+                     and not getattr(m, 'IsGhost', False)]
     changeling_victims = []
     if _changelings_cache:
         changeling_victims = [m for m in _changelings_cache
                               if m is not None and not m.Deleted]
         if changeling_victims:
-            victim_serials = {m.Serial for m in victims}
-            victims.extend(m for m in changeling_victims
-                           if m.Serial not in victim_serials)
+            victim_serials = {m.Serial for m in honor_victims}
+            honor_victims.extend(m for m in changeling_victims
+                                 if m.Serial not in victim_serials)
+
+    honor_victims_dist = [(mob, Player.DistanceTo(mob)) for mob in honor_victims]
+    victims_dist = [(mob, distance) for mob, distance in honor_victims_dist
+                    if 0 <= distance <= sv['attackrange']]
+    victims = [mob for mob, distance in victims_dist]
 
     # Hostile mobiles keep priority; items never enter the mobile combat rotation.
     lighthouse = find_lighthouse() if not victims else None
     has_nearby_mobs = bool(victims) or lighthouse is not None
-
-    victims_dist = [(mob, Player.DistanceTo(mob)) for mob in victims]
     combat_dist = victims_dist if lighthouse is None else [(lighthouse, Player.DistanceTo(lighthouse.Serial))]
     publish_combat_activity(combat_dist)
     check_move_closer(victims_dist)
@@ -3238,7 +3352,7 @@ def run_tick():
 
         publish_attack_target(nearest)
 
-        if prepare_honor(nearest, victims_dist):
+        if prepare_honor(nearest, honor_victims_dist):
             Misc.Pause(100)
             return
 
@@ -3291,10 +3405,14 @@ def run_tick():
     else:
         
         _flow['target'] = 0
+        if sv['activeattack'] == 1 and honor_victims_dist:
+            prepare_honor(None, honor_victims_dist)
         if not any(Player.DistanceTo(m) <= 6 for m in victims):
             run_spell_priority((removepoison, removecurse, closewounds))
-        run_spell_priority((evasion, checkhits, curseweapon, divinefury_lowstam,
-                            castsummonfey, checkwhitetigerform))
+        run_spell_priority((evasion, checkhits, curseweapon, divinefury_lowstam))
+        if not has_nearby_mobs:
+            run_spell_priority((maintain_spellweaving_gifts,))
+        run_spell_priority((castsummonfey, checkwhitetigerform))
         
         if Timer.Check("checks") == False:
             check_bandages()
@@ -3305,7 +3423,7 @@ def run_tick():
             Timer.Create("checks", 4000)
         
         if sv['use_honor'] == 1:
-            if Player.BuffsExist('Honored') == True:
+            if Player.BuffsExist('Honored') and not _flow.get('honor_target', 0):
                 use_honor_fix = 1
 
         # Keep weapon_set current while idle so pre-arm toggles the RIGHT slot
@@ -3320,7 +3438,9 @@ def run_tick():
 
         # No mobs in range — throttle harder to cut idle CPU between spawns.
         # Combat branch pacing is untouched.
-        Misc.Pause(_IDLE_PAUSE_EXTRA)
+        job = _flow['cursor']
+        if not (job and job['kind'] == 'honor' and not job.get('cancel')):
+            Misc.Pause(_IDLE_PAUSE_EXTRA)
 
     release_one_mirror_image(has_nearby_mobs)
     if not _flow['combat']:
