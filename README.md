@@ -1,2 +1,6 @@
 # Ultima Online Scripts
-Collection of different Ultima Online scripts (Razor Enhanced Python) mostly used on UOAlive
+
+Razor Enhanced scripts for Ultima Online, primarily used on UOAlive.
+
+- [Ultimate Dexxer Attack Script](UltimateDexxerAttackScript/) — choose the Python pair or the standalone C# edition with a built-in GUMP.
+- [Ultimate Mage Attack Script](UltimateMageAttackScript/) — mage combat and GUMP scripts.

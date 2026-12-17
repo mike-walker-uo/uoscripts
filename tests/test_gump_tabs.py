@@ -14,7 +14,7 @@ def load_gump(name):
     exec(compile(ast.Module(body=funcs, type_ignores=[]), name, 'exec'), ns)
     for node in tree.body:
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
-            if node.targets[0].id in ('sections',):
+            if node.targets[0].id in ('WEAPON_SPECIAL_COOLDOWN_ENTRY', 'sections'):
                 exec(compile(ast.Module(body=[node], type_ignores=[]), name, 'exec'), ns)
     return ns
 

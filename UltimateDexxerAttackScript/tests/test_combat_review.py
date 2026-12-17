@@ -591,6 +591,42 @@ class CombatReviewTests(unittest.TestCase):
         self.ns['fighting'](Obj(Serial=1), [], [], [1, 2], 2)
         self.assertIn('Momentum Strike', self.calls)
 
+    def test_bushido_strikes_fill_weapon_special_cooldown_without_resetting_it(self):
+        for count, spell in ((1, 'Lightning Strike'), (2, 'Momentum Strike')):
+            with self.subTest(spell=spell):
+                self.setUp()
+                self.ns.update(
+                    sv=dict(disable_weaponspecials=0, weapon_special_cooldown_ms=1500,
+                            use_onslaught=0, use_eoo=0, use_momentumstrike=1,
+                            use_lightningstrike=1, use_messages=0),
+                    Player=Obj(HasSpecial=False, WarMode=True, Mana=100, Paralized=False,
+                               BuffsExist=lambda n: False, SpellIsEnabled=lambda n: False,
+                               Attack=lambda n: None),
+                    selected_ninjitsu_attack=lambda: None, backstab_cycle_attack=lambda *a: False,
+                    honorable_execution=lambda n: None, sync_pet_target=lambda n: None,
+                    arm_weapon_special=lambda slot: self.fail('Weapon special is on cooldown'),
+                    get_weaponabilitiesmanacost=lambda m: m, lmc=0,
+                    time=Obj(time=lambda: 1.0), equippedweapon=Obj(ItemID=0x27A9),
+                    weapons={0: Obj(weaponspecial_primary='Feint',
+                                    weaponspecial_secondary='Double Strike')}, weapon_set=0,
+                    Spells=Obj(CastBushido=self.calls.append))
+                self.ns['_flow']['last_weapon_special_at'] = 0.0
+                self.ns['fighting'](Obj(Serial=1), [], [], [1] * count, count)
+                self.assertIn(spell, self.calls)
+                self.assertEqual(self.ns['_flow']['last_weapon_special_at'], 0.0)
+
+    def test_blood_oath_stops_swings_while_whirlwind_is_on_cooldown(self):
+        player = Obj(HasSpecial=False, WarMode=True,
+                     BuffsExist=lambda name: name == 'Bload Oath (curse)',
+                     SetWarMode=lambda value: setattr(player, 'WarMode', value),
+                     WeaponClearSA=lambda: self.calls.append('clear'))
+        self.ns.update(sv=dict(disable_weaponspecials=0, weapon_special_cooldown_ms=1500),
+                       Player=player, time=Obj(time=lambda: 1.0))
+        self.ns['_flow']['last_weapon_special_at'] = 0.0
+        self.ns['fighting'](None, [], [], [], 3)
+        self.assertFalse(player.WarMode)
+        self.assertEqual(self.calls, ['clear'])
+
 
 if __name__ == '__main__':
     unittest.main()

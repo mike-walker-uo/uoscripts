@@ -18,7 +18,8 @@ def load_script(filename, namespace):
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
             name = node.targets[0].id
             if name in ('_flow', 'SETTINGS_KEYS', 'DF_STAM_ENTRY', 'DRESS_NAME_ENTRY',
-                        'TAB_SETTINGS', 'TAB_SLAYER', 'sections', '_section_indices'):
+                        'TAB_SETTINGS', 'TAB_SLAYER', 'sections', '_section_indices',
+                        'WEAPON_SPECIAL_COOLDOWN_ENTRY'):
                 exec(compile(ast.Module(body=[node], type_ignores=[]), filename, 'exec'), namespace)
     return tree
 
@@ -32,6 +33,7 @@ class DivineFuryStaminaTests(unittest.TestCase):
         self.player = Obj(Stam=100, Mana=30, Paralized=False, HasSpecial=False,
                           BuffsExist=lambda name: False,
                           GetSkillValue=lambda name: 120,
+                          GetRealSkillValue=lambda name: 120,
                           HeadMessage=lambda *args: self.messages.append(args))
         self.misc = Obj(ReadSharedValue=lambda key: self.settings.get(key, 0),
                         SetSharedValue=self.settings.__setitem__)
@@ -106,8 +108,9 @@ class DivineFuryStaminaTests(unittest.TestCase):
         height = self.gump['buildSection'](Obj(), '3: Attacks', 0, actions, 0)
         self.assertEqual(height, self.gump['calc_section_height']('3: Attacks', actions))
         entries = [args for kind, args in calls if kind == 'entry']
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0][-2:], (self.gump['DF_STAM_ENTRY'], '180'))
+        self.assertIn((self.gump['DF_STAM_ENTRY'], '180'), [args[-2:] for args in entries])
+        self.assertIn((self.gump['WEAPON_SPECIAL_COOLDOWN_ENTRY'], '0'),
+                      [args[-2:] for args in entries])
         with TemporaryDirectory() as directory:
             settings_file = os.path.join(directory, 'character.json')
             self.gump.update(SETTINGS_FILE=settings_file, _active_tab='settings')
@@ -130,6 +133,105 @@ class DivineFuryStaminaTests(unittest.TestCase):
             self.assertEqual(self.settings['use_df_lowstam'], 1)
             self.gump['buttoncheck'](1)
             self.assertEqual(self.settings['use_df_lowstam'], 0)
+
+
+    def test_flaming_shot_button_requires_base_archery_and_saves(self):
+        actions = self.gump['sections']['3: Attacks']
+        section = self.gump['_section_indices']['3: Attacks']
+        action = actions['Flaming Shot']
+        self.player.GetRealSkillValue = lambda name: 89.9
+        self.assertFalse(self.gump['action_skills_met'](action))
+        self.player.GetRealSkillValue = lambda name: 90
+        self.assertTrue(self.gump['action_skills_met'](action))
+        button = section * 1000 + list(actions).index('Flaming Shot') + 1
+        self.gump['Gumps'] = Obj(WaitForGump=lambda *args: None,
+                                 CloseGump=lambda *args: None,
+                                 GetGumpData=lambda *args: Obj(buttonid=button))
+        with TemporaryDirectory() as directory:
+            settings_file = Path(directory) / 'character.json'
+            self.gump.update(SETTINGS_FILE=str(settings_file), _active_tab='fight')
+            self.gump['buttoncheck'](1)
+            self.gump['save_settings']()
+            self.assertEqual(json.loads(settings_file.read_text())['use_flaming_shot'], 1)
+
+    def test_spellweaving_mastery_buttons_check_base_skill_and_save(self):
+        actions = self.gump['sections']['4: Spells']
+        section = self.gump['_section_indices']['4: Spells']
+        self.player.GetRealSkillValue = lambda name: 89.9
+        self.assertFalse(self.gump['action_skills_met'](actions['Mana Shield']))
+        self.assertFalse(self.gump['action_skills_met'](actions['Summon Reaper']))
+        self.player.GetRealSkillValue = lambda name: 90
+        response = Obj(buttonid=0)
+        self.gump['Gumps'] = Obj(WaitForGump=lambda *args: None,
+                                 CloseGump=lambda *args: None,
+                                 GetGumpData=lambda *args: response)
+        with TemporaryDirectory() as directory:
+            settings_file = Path(directory) / 'character.json'
+            self.gump.update(SETTINGS_FILE=str(settings_file), _active_tab='magic')
+            for name in ('Mana Shield', 'Summon Reaper'):
+                self.assertTrue(self.gump['action_skills_met'](actions[name]))
+                response.buttonid = section * 1000 + list(actions).index(name) + 1
+                self.gump['buttoncheck'](1)
+            self.gump['save_settings']()
+            saved = json.loads(settings_file.read_text())
+            self.assertEqual(saved['use_mana_shield'], 1)
+            self.assertEqual(saved['use_summon_reaper'], 1)
+
+    def test_weapon_special_cooldown_saves_milliseconds_and_loads_legacy_seconds(self):
+        actions = self.gump['sections']['3: Attacks']
+        section = self.gump['_section_indices']['3: Attacks']
+        field_id = actions['Special Cooldown']['entryid']
+        button = section * 1000 + list(actions).index('Special Cooldown') + 1
+        response = {field_id & 0xFFFF: ' 1500 '}
+        self.gump['Gumps'] = Obj(
+            WaitForGump=lambda *args: None, CloseGump=lambda *args: None,
+            GetGumpData=lambda *args: Obj(buttonid=button),
+            GetTextByID=lambda gump, entryid: response.get(entryid))
+        key = 'weapon_special_cooldown_ms'
+        with TemporaryDirectory() as directory:
+            settings_file = Path(directory) / 'character.json'
+            settings_file.write_text(json.dumps({'weapon_special_cooldown_seconds': 3}))
+            self.attack.update(SETTINGS_FILE=str(settings_file), LEGACY_SETTINGS_FILE='',
+                               json=json, os=os, ignored_mob_names=set(),
+                               ignored_mob_serials=set(), ignored_summon_names=set())
+            self.assertTrue(self.attack['load_settings']())
+            self.assertEqual(self.settings[key], 3000)
+
+            self.gump.update(SETTINGS_FILE=str(settings_file), _active_tab='fight')
+            self.gump['buttoncheck'](1)
+            self.assertEqual(json.loads(settings_file.read_text())[key], 1500)
+            for value in ('-1', '1.5', ''):
+                response[field_id] = value
+                self.gump['buttoncheck'](1)
+                self.assertEqual(self.settings[key], 1500)
+            response[field_id] = '0'
+            self.gump['buttoncheck'](1)
+            self.assertEqual(json.loads(settings_file.read_text())[key], 0)
+            self.assertTrue(self.attack['load_settings']())
+            self.assertEqual(self.settings[key], 0)
+
+    def test_dress_list_save_reads_wire_id_and_preserves_name_if_missing(self):
+        actions = self.gump['sections']['2: Global']
+        section = self.gump['_section_indices']['2: Global']
+        action = actions['Dress List Name']
+        response = {action['entryid'] & 0xFFFF: '  Archer Gear  '}
+        button = section * 1000 + list(actions).index('Dress List Name') + 1
+        self.gump['Gumps'] = Obj(
+            WaitForGump=lambda *args: None, CloseGump=lambda *args: None,
+            GetGumpData=lambda *args: Obj(buttonid=button),
+            GetTextByID=lambda gump, entryid: response.get(entryid))
+        with TemporaryDirectory() as directory:
+            settings_file = Path(directory) / 'character.json'
+            self.gump.update(SETTINGS_FILE=str(settings_file), _active_tab='settings')
+            self.gump['buttoncheck'](1)
+            self.assertEqual(self.settings['dresslist_name'], 'Archer Gear')
+            saved = settings_file.read_text()
+            self.assertEqual(json.loads(saved)['dresslist_name'], 'Archer Gear')
+
+            response.clear()
+            self.gump['buttoncheck'](1)
+            self.assertEqual(self.settings['dresslist_name'], 'Archer Gear')
+            self.assertEqual(settings_file.read_text(), saved)
 
 
 if __name__ == '__main__':

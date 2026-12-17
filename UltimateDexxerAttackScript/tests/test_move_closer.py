@@ -155,6 +155,46 @@ class MoveCloserTests(unittest.TestCase):
         self.ns['auto_move_closer'](self.mob)
         self.assertEqual(len(self.calls), 1)
 
+    def test_one_tile_attack_range_detects_approach_without_attacking_early(self):
+        for honor, warn, move in ((1, 1, 1), (0, 0, 1), (0, 1, 0)):
+            with self.subTest(honor=honor, warn=warn, move=move):
+                world = review.CombatReviewTests(methodName='runTest')
+                world.setUp()
+                mobs, distances, cursor = world.prepare_honor_tick()
+                ns = world.ns
+                ns['sv'].update(attackrange=1, use_honor=honor, use_messages=0,
+                                use_auto_move_closer=move, use_move_closer_message=warn,
+                                attack_blue_changelings=0)
+                world.timers.pop('mobscan')
+                world.timers['checks'] = 10000
+                ns['_IDLE_PAUSE_EXTRA'] = 250
+                scans = []
+                def scan(radius):
+                    scans.append(radius)
+                    return [m for m in mobs if distances[m.Serial] <= radius]
+                ns['mobs_list'] = scan
+                player = ns['Player']
+                player.Visible, player.Paralized = True, False
+                player.Position = Obj(X=0, Y=0)
+                player.Run = lambda direction: world.calls.append(('run', direction))
+                ns['PathFinding'] = Obj(GetPath=self.get_path)
+                mobs[0].Position = Obj(X=2, Y=0)
+                ns['run_tick']()
+                self.assertEqual(scans, [10 if honor else 3])
+                self.assertEqual(('run', 'East') in world.calls, bool(move))
+                self.assertNotIn(('message', 'move closer'), world.calls)
+                world.now = 1001
+                ns['run_tick']()
+                self.assertEqual(('message', 'move closer') in world.calls, bool(warn))
+                self.assertFalse(any(c[0] == 'fight' for c in world.calls))
+                distances[1] = 1
+                world.now = 1400
+                world.calls.clear()
+                ns['run_tick']()
+                self.assertIn(('fight', 1), world.calls)
+                self.assertNotIn(('run', 'East'), world.calls)
+                self.assertFalse(ns['_flow']['move_closer'])
+
     def test_combat_engages_before_approach(self):
         world = review.CombatReviewTests(methodName='runTest')
         world.setUp()

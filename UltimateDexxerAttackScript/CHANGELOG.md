@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-17 — Standalone C# edition and Python updates
+
+### C# edition
+
+- Combined the attack engine and GUMP in one file. Existing character settings and slayer sets carry over.
+- Added a compact attack bar, a visible override status and four per-character themes.
+- Replaced generic queues with lists to avoid Razor Enhanced compiler error CS1069.
+
+### Both editions
+
+- Added a shared weapon special cooldown in milliseconds and separate Primary and Secondary overrides for single and multiple targets.
+- Added independent reset-on-target-change checkboxes. Lightning Strike and Momentum Strike remain available during weapon cooldowns.
+- Added Executioner's Axe and Crescent Blade rotations. Open with Mortal Strike, then use Bleed Attack or Double Strike between 12-second repeats.
+- Added Mana Shield, Summon Reaper and Flaming Shot. Reduced the Playing the Odds retry interval from 95 to 30 seconds.
+- Fixed melee movement and warnings at 2–3 tiles with AttackRange set to 1, including when Honor is off.
+
 ## 1.45 - 2026-11-30
 
 ### Fixed

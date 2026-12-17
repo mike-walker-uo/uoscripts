@@ -1,6 +1,6 @@
 ### UO Ultimate Dexxer Attack Script GUMP by Mike|Walker ##########
 ### https://github.com/mike-walker-uo/uoscripts/tree/main/UltimateDexxerAttackScript
-### Version 1.45 last edit 30.11.2026 ###
+### Version 1.41 last edit 27.10.2026 ###
 ### Try to run at least Razor Enhanced Version 0.8.2.215 with fixed Skill Names ###
 ### SAVE THE SCRIPT AS .py file and add to the Python Script Section in Razor Enhanced ####
 
@@ -28,6 +28,7 @@ SLAYER_WEAPON_ROW = 911000
 SLAYER_TALISMAN_ROW = 912000
 DRESS_NAME_ENTRY = 1  # GUMP text entry IDs are unsigned 16-bit.
 DF_STAM_ENTRY = 920002
+WEAPON_SPECIAL_COOLDOWN_ENTRY = 2
 
 _active_tab = 'settings'
 _slayer_delmode = False
@@ -61,6 +62,7 @@ SETTINGS_KEYS = [
     "use_arcanefocus", "use_summonfeys", "fey_threshold",
     "use_immolatingweapon", "use_attuneweapon", "use_thunderstorm",
     "use_giftoflife", "use_giftofrenewal",
+    "use_mana_shield", "use_summon_reaper",
     "use_df_lowstam", "df_stam_threshold",
     "use_eoo", "use_df", "use_cw", "use_holylight", "use_honor", "use_ca",
     "use_removecurse", "use_removepoison", "use_closewounds",
@@ -71,8 +73,15 @@ SETTINGS_KEYS = [
     "use_pot_refresh", "use_pot_cure", "use_pot_apple", "use_pot_heal_emergency",
     "stam_pot_pct", "heal_pot_pct", "quiver_low_threshold",
     "use_pet_sync", "use_smart_target", "use_smart_specials", "disable_weaponspecials",
+    "weapon_special_cooldown_ms",
+    "override_single", "override_single_primary", "override_single_primary_ms",
+    "override_single_secondary", "override_single_secondary_ms",
+    "override_single_primary_reset", "override_single_secondary_reset",
+    "override_multi", "override_multi_primary", "override_multi_primary_ms",
+    "override_multi_secondary", "override_multi_secondary_ms",
+    "override_multi_primary_reset", "override_multi_secondary_reset",
     "use_slayer_swap", "use_slayer_talisman",
-    "use_curseweapon", "use_playingtheodds",
+    "use_curseweapon", "use_playingtheodds", "use_flaming_shot",
     "attackrange", "nearbyrange", "honordistance",
 ]
 
@@ -305,6 +314,18 @@ def save_df_stam_threshold(gump_data):
         Player.HeadMessage(30, "DF stamina threshold must be a positive whole number")
         return
     Misc.SetSharedValue("df_stam_threshold", threshold)
+    save_settings()
+
+
+def save_weapon_special_cooldown(gump_data):
+    try:
+        milliseconds = int(str(Gumps.GetTextByID(gump_data, WEAPON_SPECIAL_COOLDOWN_ENTRY) or "").strip())
+        if milliseconds < 0:
+            raise ValueError()
+    except (TypeError, ValueError):
+        Player.HeadMessage(30, "Enter a whole number of milliseconds, 0 or greater")
+        return
+    Misc.SetSharedValue("weapon_special_cooldown_ms", milliseconds)
     save_settings()
 
 
@@ -642,6 +663,26 @@ sections = {
                 'task':SetSharedValue,
                 'tooltip':"If you use the feys as tanks (really funny) use this feature. It will automatically cast them when they have died",
                 },
+                'Mana Shield':
+                {
+                'buttontype':"setsharedvalue",
+                'skillCheck':'Spellweaving',
+                'skillValue':90,
+                'useRealSkill':True,
+                'sharedvalue':"use_mana_shield",
+                'task':SetSharedValue,
+                'tooltip':"Keep Mana Shield active. It can absorb incoming damage using mana. Requires 90 base Spellweaving and active Spellweaving Mastery.",
+                },
+                'Summon Reaper':
+                {
+                'buttontype':"setsharedvalue",
+                'skillCheck':'Spellweaving',
+                'skillValue':90,
+                'useRealSkill':True,
+                'sharedvalue':"use_summon_reaper",
+                'task':SetSharedValue,
+                'tooltip':"Place a stationary Reaper beside the current mob within 10 tiles. Requires four free follower slots, 90 base Spellweaving, and active Spellweaving Mastery.",
+                },
                 'ImmolatingWeapon':
                 {
                 'buttontype':"setsharedvalue",
@@ -813,7 +854,7 @@ sections = {
                 'skillValue':70,
                 'sharedvalue':"use_momentumstrike",
                 'task':SetSharedValue,
-                'tooltip':"Use Momentum Strike against multiple mobs when Weapon Specials Off is active. With weapon specials enabled, use it only as the low-mana fallback. Never replaces an active or pending weapon special.",
+                'tooltip':"Use Momentum Strike against multiple mobs when Weapon Specials Off is active. With weapon specials enabled, use it during their cooldown or as a low-mana fallback. Never replaces an active or pending weapon special.",
                 },
                 'LightningStrike':
                 {
@@ -822,7 +863,18 @@ sections = {
                 'skillValue':50,
                 'sharedvalue':"use_lightningstrike",
                 'task':SetSharedValue,
-                'tooltip':"With one mob, use Lightning Strike whenever it is enabled if Weapon Specials Off is active. With weapon specials enabled, use it only as the low-mana fallback. Never replaces an active or pending combat move.",
+                'tooltip':"With one mob, use Lightning Strike whenever it is enabled if Weapon Specials Off is active. With weapon specials enabled, use it during their cooldown or as a low-mana fallback. Never replaces an active or pending combat move.",
+                },
+                'Special Overrides':
+                {
+                'buttontype':"specialoverrides",
+                'tooltip':"Set primary and secondary cooldowns separately for single and multi targets. Overrides replace Special CD and automatic choices for the selected mode.",
+                },
+                'Special Cooldown':
+                {
+                'buttontype':"weaponspecialcooldown",
+                'entryid':WEAPON_SPECIAL_COOLDOWN_ENTRY,
+                'tooltip':"Milliseconds between automatic primary and secondary weapon specials. 1500 = 1.5 seconds. 0 disables the wait. Lightning Strike and Momentum Strike stay available.",
                 },
                 'Weapon Specials Off':
                 {
@@ -924,6 +976,16 @@ sections = {
                 'sharedvalue':"use_curseweapon",
                 'task':SetSharedValue,
                 'tooltip':"this feature will use Necromancy Cursed Weapon to gain addional 50% Life Leech when you are low on HP",
+                },
+                'Flaming Shot':
+                {
+                'buttontype':"setsharedvalue",
+                'skillCheck':'Archery',
+                'skillValue':90,
+                'useRealSkill':True,
+                'sharedvalue':"use_flaming_shot",
+                'task':SetSharedValue,
+                'tooltip':"Cast Flaming Shot at the current mob within 10 tiles. Requires 90 base Archery, active Archery Mastery, and a bow or crossbow. Uses normal cast recovery.",
                 },
                 'PlayingTheOdds':
                 {
@@ -1055,9 +1117,11 @@ sections = {
 _section_indices = {title: i for i, title in enumerate(sections)}
 
 def action_skills_met(action):
-    if ('skillCheck' in action and
-            Player.GetSkillValue(action['skillCheck']) < action['skillValue']):
-        return False
+    if 'skillCheck' in action:
+        skill = action['skillCheck']
+        value = Player.GetRealSkillValue(skill) if action.get('useRealSkill') else Player.GetSkillValue(skill)
+        if value < action['skillValue']:
+            return False
     if ('skillCheck2' in action and
             Player.GetSkillValue(action['skillCheck2']) < action['skillValue2']):
         return False
@@ -1090,7 +1154,7 @@ def calc_section_height(title, actions):
     col = 0
     for action in validActions:
         is_fullrow = (action['displayvalue'] or
-                      action['buttontype'] in ('savesettings', 'dresslistname', 'dfstamthreshold'))
+                      action['buttontype'] in ('savesettings', 'dresslistname', 'dfstamthreshold', 'weaponspecialcooldown'))
         if is_fullrow:
             if not first_item:
                 increments += 20
@@ -1166,7 +1230,7 @@ def buildSection(gd, title, sy, actions, sectionhue, titleX=0):
     for action in validActions:
         btype      = action.get('buttontype', '')
         is_fullrow = ('displayvalue' in action or
-                      btype in ('savesettings', 'dresslistname', 'dfstamthreshold'))
+                      btype in ('savesettings', 'dresslistname', 'dfstamthreshold', 'weaponspecialcooldown'))
 
         if is_fullrow:
             if not first_item:
@@ -1201,6 +1265,14 @@ def buildSection(gd, title, sy, actions, sectionhue, titleX=0):
                 Gumps.AddTooltip(gd, str(action['tooltip']))
                 Gumps.AddButton(gd, 220, actionY, 9762, 9763,
                                 action['actionId'], 1, 0)
+                Gumps.AddLabel(gd, 240, actionY, 68, "Save")
+
+            elif btype == 'weaponspecialcooldown':
+                milliseconds = str(Misc.ReadSharedValue("weapon_special_cooldown_ms") or 0)
+                Gumps.AddLabel(gd, 5, actionY, 900, "Special CD (ms):")
+                Gumps.AddTextEntry(gd, 125, actionY, 85, 20, 88, action['entryid'], milliseconds)
+                Gumps.AddTooltip(gd, str(action['tooltip']))
+                Gumps.AddButton(gd, 220, actionY, 9762, 9763, action['actionId'], 1, 0)
                 Gumps.AddLabel(gd, 240, actionY, 68, "Save")
 
             else:   # dresslistname
@@ -1249,7 +1321,62 @@ def add_gump_shell(gd, height, active_tab):
     Gumps.AddImageTiled(gd, 2, 47, 288, 2, 30547)
 
 
+def special_override_rows():
+    for index, mode in enumerate(('single', 'multi')):
+        key = 'override_' + mode
+        base = 10 + index * 3
+        yield key, base, mode.title() + " Target Override", True
+        yield key + '_primary', base + 1, "Primary", False
+        yield key + '_secondary', base + 2, "Secondary", False
+
+
+def build_special_overrides():
+    gd = Gumps.CreateGump(movable=True)
+    Gumps.AddPage(gd, 0)
+    add_gump_shell(gd, 256, 'fight')
+    Gumps.AddLabel(gd, 5, 52, 52, "Special Overrides")
+    Gumps.AddLabel(gd, 136, 52, 88, "CD (ms)")
+    Gumps.AddLabel(gd, 220, 52, 88, "Reset")
+    y = 74
+    for key, entry, label, header in special_override_rows():
+        x = 5 if header else 25
+        Gumps.AddCheck(gd, x, y, 210, 211, Misc.ReadSharedValue(key) == 1, entry)
+        Gumps.AddLabel(gd, x + 24, y, 52 if header else 900, label)
+        if not header:
+            Gumps.AddImageTiled(gd, 135, y, 70, 20, 2624)
+            Gumps.AddTextEntry(gd, 139, y, 62, 20, 88, entry,
+                               str(Misc.ReadSharedValue(key + '_ms') or 0))
+            Gumps.AddCheck(gd, 232, y, 210, 211, Misc.ReadSharedValue(key + '_reset') == 1, entry + 10)
+            Gumps.AddTooltip(gd, "Reset cooldown and open with this special on each target change. Primary goes first if both are checked.")
+        y += 24
+    Gumps.AddButton(gd, 5, y, 9762, 9763, 900006, 1, 0)
+    Gumps.AddLabel(gd, 25, y, 68, "Save")
+    Gumps.AddLabel(gd, 82, y, 900, "0 = no wait    Reset on new mob")
+    return gd
+
+
+def save_special_overrides(gd):
+    values = {}
+    for key, entry, label, header in special_override_rows():
+        values[key] = int(entry in gd.switches)
+        if not header:
+            try:
+                ms = int(str(Gumps.GetTextByID(gd, entry)).strip())
+                if ms < 0:
+                    raise ValueError()
+            except (TypeError, ValueError):
+                Player.HeadMessage(30, "Enter whole milliseconds, 0 or greater")
+                return False
+            values[key + '_ms'] = ms
+            values[key + '_reset'] = int(entry + 10 in gd.switches)
+    for key, value in values.items():
+        Misc.SetSharedValue(key, value)
+    return save_settings()
+
+
 def build_settings_gump():
+    if _active_tab == 'overrides':
+        return build_special_overrides()
     tab_sections = {
         'settings': ('1: Status & Ranges', '2: Global'),
         'fight': ('3: Attacks',),
@@ -1403,6 +1530,10 @@ def buttoncheck(gumpId):
     if not bid:
         return
 
+    if bid == 900006:
+        if save_special_overrides(gd):
+            _active_tab = 'fight'
+        return
     if bid == TAB_SETTINGS:
         _active_tab = 'settings'
         return
@@ -1473,6 +1604,12 @@ def buttoncheck(gumpId):
 
     elif btype == 'dfstamthreshold':
         save_df_stam_threshold(gd)
+
+    elif btype == 'specialoverrides':
+        _active_tab = 'overrides'
+
+    elif btype == 'weaponspecialcooldown':
+        save_weapon_special_cooldown(gd)
 
     # ── Save/toggle this character's Razor Enhanced Dress List ──────────────
     elif btype == 'dresslistname':

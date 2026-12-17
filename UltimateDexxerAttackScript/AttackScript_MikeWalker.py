@@ -1,6 +1,6 @@
 ### UO Ultimate Dexxer Attack Script by Mike|Walker ##########
 ### https://github.com/mike-walker-uo/uoscripts/tree/main/UltimateDexxerAttackScript
-### Version 1.45 last edit 30.11.2026 ###
+### Version 1.45 last edit 22.11.2026 ###
 ### Try to run at least Razor Enhanced Version 0.8.2.215 with fixed Skill Names ###
 ### SAVE THE SCRIPT AS .py file and add to the Python Script Section in Razor Enhanced ####
 
@@ -42,6 +42,7 @@ SETTINGS_KEYS = [
     "use_arcanefocus", "use_summonfeys", "fey_threshold",
     "use_immolatingweapon", "use_attuneweapon", "use_thunderstorm",
     "use_giftoflife", "use_giftofrenewal",
+    "use_mana_shield", "use_summon_reaper",
     "use_df_lowstam", "df_stam_threshold",
     "use_eoo", "use_df", "use_cw", "use_holylight", "use_honor", "use_ca",
     "use_removecurse", "use_removepoison", "use_closewounds",
@@ -49,10 +50,17 @@ SETTINGS_KEYS = [
     "use_momentumstrike", "use_lightningstrike", "use_onslaught", "use_he",
     "use_mirrorimage", "use_releasemirrorimage", "use_whitetigerform", "use_deathstrike", "use_focusattack", "use_backstab", "use_smokebombs",
     "he_killshot_pct",
-    "use_curseweapon", "use_playingtheodds",
+    "use_curseweapon", "use_playingtheodds", "use_flaming_shot",
     "use_pot_refresh", "use_pot_cure", "use_pot_apple", "use_pot_heal_emergency",
     "stam_pot_pct", "heal_pot_pct", "quiver_low_threshold",
     "use_pet_sync", "use_smart_target", "use_smart_specials", "disable_weaponspecials",
+    "weapon_special_cooldown_ms",
+    "override_single", "override_single_primary", "override_single_primary_ms",
+    "override_single_secondary", "override_single_secondary_ms",
+    "override_single_primary_reset", "override_single_secondary_reset",
+    "override_multi", "override_multi_primary", "override_multi_primary_ms",
+    "override_multi_secondary", "override_multi_secondary_ms",
+    "override_multi_primary_reset", "override_multi_secondary_reset",
     "use_slayer_swap", "use_slayer_talisman",
     "attackrange", "nearbyrange", "honordistance",
 ]
@@ -153,6 +161,12 @@ def load_settings():
         if os.path.exists(source_file):
             with open(source_file, 'r') as f:
                 data = json.load(f)
+            old_cooldown = data.get("weapon_special_cooldown_seconds")
+            if "weapon_special_cooldown_ms" not in data and old_cooldown is not None:
+                try:
+                    data["weapon_special_cooldown_ms"] = max(0, int(old_cooldown)) * 1000
+                except (TypeError, ValueError, OverflowError):
+                    pass
             for k, v in data.items():
                 if k in SETTINGS_KEYS:
                     Misc.SetSharedValue(k, v)
@@ -246,6 +260,9 @@ Misc.SetSharedValue("use_immolatingweapon",0)
 Misc.SetSharedValue("use_attuneweapon",0)
 Misc.SetSharedValue("use_giftoflife",0)
 Misc.SetSharedValue("use_giftofrenewal",0)
+Misc.SetSharedValue("use_mana_shield",0)
+Misc.SetSharedValue("use_summon_reaper",0)
+Misc.SetSharedValue("use_flaming_shot",0)
 #if you use thunderstorm spellweaving spell
 Misc.SetSharedValue("use_thunderstorm",0)
 #if you want to adjust the delay/lag of some cast time calculation, delay in ms
@@ -311,6 +328,10 @@ Misc.SetSharedValue("use_pet_sync",1) # enabled for tamer / fey-summoner builds
 Misc.SetSharedValue("use_smart_target",0) # opt-in; locks Onslaught primary + boosts paragons / known casters / healers
 Misc.SetSharedValue("use_smart_specials",0) # opt-in; context-aware weapon-special slot picker (Mortal Strike on healers/paragons, ParaBlow on casters)
 Misc.SetSharedValue("disable_weaponspecials",0) # Disable primary/secondary weapon abilities only
+Misc.SetSharedValue("weapon_special_cooldown_ms", 0)
+for key in SETTINGS_KEYS:
+    if key.startswith("override_"):
+        Misc.SetSharedValue(key, 0)
 # MobileID sets — tune per shard
 SMART_TARGET_HEALER_IDS = ()    # e.g. (0x0190, 0x0191) — healer/buffer mob IDs
 SMART_TARGET_CASTER_IDS = ()    # e.g. (0x0009, 0x000A) — caster mob IDs
@@ -461,6 +482,8 @@ _flow = {
     'spell_used': False, 'ability_used': False, 'cursor_used': False,
     'combat': False, 'melee': False, 'blood_oath_whirlwind': False,
     'special_slot': None, 'special_weapon': 0, 'last_attack': 0, 'lighthouses': [],
+    'special_was_armed': False, 'special_clear_requested': False, 'last_weapon_special_at': None,
+    'mortal_strike_cooldown_ms': 0,
 }
 Misc.SetSharedValue("attack_equip_request", "")
 Misc.SetSharedValue("attack_cursor_owner", "")
@@ -479,7 +502,7 @@ _last_pet_target_serial = 0 #throttle for "all kill" pet target sync
 _victims_cache = [] #cached mobs_list result, refreshed on 'mobscan' timer (perf)
 _changelings_cache = [] #cached blue changelings, refreshed with the main mob scan
 _binding_journal_timestamp = time.time()
-_weapon_special_was_armed = Player.HasSpecial
+_flow['special_was_armed'] = Player.HasSpecial
 _backstab_target_serial = 0
 _backstab_state = "SHADOW_STRIKE"
 _backstab_was_armed = False
@@ -571,6 +594,14 @@ def refresh_sv():
     sv['use_smart_target']       = Misc.ReadSharedValue("use_smart_target")
     sv['use_smart_specials']     = Misc.ReadSharedValue("use_smart_specials")
     sv['disable_weaponspecials'] = Misc.ReadSharedValue("disable_weaponspecials")
+    try:
+        milliseconds = int(Misc.ReadSharedValue("weapon_special_cooldown_ms") or 0)
+    except (TypeError, ValueError, OverflowError):
+        milliseconds = 0
+    sv['weapon_special_cooldown_ms'] = max(0, milliseconds)
+    for key in SETTINGS_KEYS:
+        if key.startswith("override_"):
+            sv[key] = int(Misc.ReadSharedValue(key) or 0)
     sv['use_slayer_swap']        = Misc.ReadSharedValue("use_slayer_swap")
     sv['use_slayer_talisman']    = Misc.ReadSharedValue("use_slayer_talisman")
     sv['use_curseweapon']        = Misc.ReadSharedValue("use_curseweapon")
@@ -592,6 +623,9 @@ def refresh_sv():
     sv['use_attuneweapon']       = Misc.ReadSharedValue("use_attuneweapon")
     sv['use_giftoflife']         = Misc.ReadSharedValue("use_giftoflife")
     sv['use_giftofrenewal']      = Misc.ReadSharedValue("use_giftofrenewal")
+    sv['use_mana_shield']        = Misc.ReadSharedValue("use_mana_shield")
+    sv['use_summon_reaper']      = Misc.ReadSharedValue("use_summon_reaper")
+    sv['use_flaming_shot']       = Misc.ReadSharedValue("use_flaming_shot")
     sv['use_thunderstorm']       = Misc.ReadSharedValue("use_thunderstorm")
     sv['use_dresslist']          = Misc.ReadSharedValue("use_dresslist")
     sv['dresslist_name']         = Misc.ReadSharedValue("dresslist_name")
@@ -619,7 +653,7 @@ class Weapon:
     # HOOK ONLY -- consumed by future kite-step logic (item #7 deferred).
     prefer_range = 1
 
-    def __init__ ( self, name, ItemID, weaponspecial_primary, weaponspecial_secondary, singleenemyspecial, multienemyspecial, prefer_range=1):
+    def __init__ ( self, name, ItemID, weaponspecial_primary, weaponspecial_secondary, singleenemyspecial, multienemyspecial, prefer_range=1, mortal_strike_cooldown_ms=0):
         self.name = name
         self.ItemID = ItemID
         self.weaponspecial_primary = weaponspecial_primary
@@ -627,11 +661,16 @@ class Weapon:
         self.singleenemyspecial = singleenemyspecial
         self.multienemyspecial = multienemyspecial
         self.prefer_range = prefer_range
+        self.mortal_strike_cooldown_ms = mortal_strike_cooldown_ms
         
 weapons = {
     'default': Weapon( 'Default', None, "Primary Weapon Special", "Secondary Weapon Special", "primary", "secondary"),
     'bladedstaff': Weapon( 'Bladed Staff', 0x26BD, "Armor Ignore", None, "primary", "primary"),
     'doubleaxe': Weapon( 'Double Axe', 0x0F4B, "Double Strike", "Whirlwind", "primary", "secondary"), 
+    'executionersaxe': Weapon("Executioner's Axe", 0x0F45, "Bleed Attack", "Mortal Strike",
+                              "primary", "primary", mortal_strike_cooldown_ms=12000),
+    'crescentblade': Weapon("Crescent Blade", 0x26C1, "Double Strike", "Mortal Strike",
+                            "primary", "primary", mortal_strike_cooldown_ms=12000),
     'largebattleaxe': Weapon( 'Large Battle Axe', 0x13FB, "Whirlwind", None, "primary", "primary"),
     'longsword': Weapon( 'Longsword', 0x0F61, "Armor Ignore", None, "primary", "primary"),
     'broadsword': Weapon( 'Broadsword', 0x0F5E, None, "Armor Ignore",  "secondary", "secondary"),
@@ -676,6 +715,7 @@ _weapon_key_by_item_id = {}
 for _weapon_key, _weapon in weapons.items():
     if _weapon_key != 'default' and _weapon.ItemID not in _weapon_key_by_item_id:
         _weapon_key_by_item_id[_weapon.ItemID] = _weapon_key
+_weapon_key_by_item_id.update({0x0F46: 'executionersaxe', 0x26CB: 'crescentblade'})
   
 
     
@@ -723,7 +763,7 @@ def mobs_list (range):
                 if sv['use_stopwarwhenrare'] == 1:
                     if Player.WarMode:
                         Player.SetWarMode(False)
-                    Player.WeaponClearSA() 
+                    clear_weapon_special()
                     Misc.ScriptStopAll(False)
                 rare_reported = True
         
@@ -761,7 +801,7 @@ def changelings(range):
     return [mob for mob in mobs if mob.Name == Player.Name]
 
 
-Player.HeadMessage(90,"Start Ultimate Attack Script v1.45 by Mike|Walker")
+Player.HeadMessage(90,"Start Ultimate Attack Script v1.45 by Mike|Walker") 
 Player.HeadMessage(40,"Dont forget to start the GUMP script") 
 equippedweapon = Player.GetItemOnLayer('FirstValid')
 if not equippedweapon:
@@ -824,7 +864,7 @@ def weapon_ready():
     current = _current_weapon()
     if not current:
         if Player.HasSpecial:
-            Player.WeaponClearSA()
+            clear_weapon_special()
         return False
     if not equippedweapon or current.Serial != equippedweapon.Serial:
         checkweapon()
@@ -1199,7 +1239,7 @@ def get_weaponabilitiesmanacost(basemana):
     manacostscalar -= lmc
     requiredmana = int((basemana - _cached_manareduction) * manacostscalar)
     # Repeated weapon specials cost double mana for three seconds after use.
-    # This timer tracks only that mana window; it must never block re-arming.
+    # The optional GUMP cooldown is tracked separately.
     if Timer.Check("weaponspecial_mana") == True:
         requiredmana *= 2
     return requiredmana
@@ -1305,10 +1345,12 @@ def clear_stuck_cursor():
 
 
 def release_cursor(cancel=False):
-    if (_flow['cursor'] and cancel and Target.HasTarget() and
-            not Target.HasTarget('Beneficial') and
+    job = _flow['cursor']
+    if (job and cancel and Target.HasTarget() and not Target.HasTarget('Beneficial') and
             Misc.ReadSharedValue("attack_gump_targeting") != 1):
-        Target.Cancel()
+        if (job['kind'] not in ('reaper', 'flaming_shot') or
+                (Target.HasTarget('Neutral') and not Timer.Check('attack_external_target_busy'))):
+            Target.Cancel()
     _flow['cursor'] = None
     _flow['cursor_watch'] = None
     _flow['cursor_used'] = True
@@ -1329,7 +1371,8 @@ def start_cursor(kind, target, request, timeout=1000):
     _flow['cursor_used'] = True
     Misc.SetSharedValue("attack_cursor_owner", kind)
     Timer.Create('owned_cursor', timeout)
-    Timer.Create('owned_cursor_cleanup', timeout + (1000 if kind == 'honor' else 4000))
+    cleanup_ms = 1000 if kind in ('honor', 'reaper', 'flaming_shot') else 4000
+    Timer.Create('owned_cursor_cleanup', timeout + cleanup_ms)
     try:
         request()
     except:
@@ -1355,8 +1398,11 @@ def service_cursor():
                 Timer.Create('spells', max(1, _cached_castpause))
                 release_cursor()
         return
+    mastery_cursor = kind in ('reaper', 'flaming_shot')
     if (Target.HasTarget('Beneficial') or
-            Misc.ReadSharedValue("attack_gump_targeting") == 1):
+            Misc.ReadSharedValue("attack_gump_targeting") == 1 or
+            (mastery_cursor and (Target.HasTarget('Harmful') or
+                                Timer.Check('attack_external_target_busy')))):
         job['cancel'] = True
         if not Timer.Check('owned_cursor_cleanup'):
             release_cursor()
@@ -1373,6 +1419,11 @@ def service_cursor():
         else:
             valid = (valid and sv['use_pet_sync'] == 1 and
                      Player.DistanceTo(target) <= sv['attackrange'])
+    elif mastery_cursor:
+        setting = 'use_summon_reaper' if kind == 'reaper' else 'use_flaming_shot'
+        valid = (valid and sv['activeattack'] == 1 and sv.get(setting) == 1 and
+                 not getattr(target, 'IsGhost', False) and not Player.BuffsExist('Bload Oath (curse)') and
+                 0 <= Player.DistanceTo(target) <= 10)
     else:
         valid = valid and item_is_in_backpack(target)
     if not valid or not Timer.Check('owned_cursor'):
@@ -1384,9 +1435,20 @@ def service_cursor():
         elif not Timer.Check('owned_cursor_cleanup'):
             release_cursor()
         return
-    if not Target.HasTarget():
+    if not Target.HasTarget() or (mastery_cursor and not Target.HasTarget('Neutral')):
         return
-    Target.TargetExecute(target.Serial)
+    if kind == 'reaper':
+        # Place on the caster's side of the enemy, clear of both mobiles.
+        position, player_position = target.Position, Player.Position
+        dx = (player_position.X > position.X) - (player_position.X < position.X)
+        dy = (player_position.Y > position.Y) - (player_position.Y < position.Y)
+        if dx == 0 and dy == 0:
+            dx = 1
+        elif (position.X + dx, position.Y + dy) == (player_position.X, player_position.Y):
+            dx, dy = -dy, dx
+        Target.TargetExecute(position.X + dx, position.Y + dy, position.Z)
+    else:
+        Target.TargetExecute(target.Serial)
     # Razor can reject targeting without consuming the cursor; keep ownership.
     if Target.HasTarget():
         return
@@ -1398,6 +1460,10 @@ def service_cursor():
         if not Timer.Check('spamhonor') and sv['use_messages'] == 1:
             Player.HeadMessage(55, "Honor target sent: %s" % target.Name)
             Timer.Create('spamhonor', 1500)
+    elif mastery_cursor:
+        Timer.Create('spells', max(1, _cached_castpause))
+        if kind == 'flaming_shot':
+            Timer.Create('flaming_shot_retry', 1)
     release_cursor()
 
 
@@ -1413,7 +1479,7 @@ def cast_action(cast, spell, *args):
                               'White Tiger Form', 'Enemy Of One', 'Consecrate Weapon',
                               'Divine Fury', 'Curse Weapon', 'Attune Weapon',
                               'Immolating Weapon', 'Playing The Odds', 'Holy Light',
-                              'Thunderstorm', 'Summon Fey')
+                              'Thunderstorm', 'Summon Fey', 'Mana Shield')
         curse_rescue = spell == 'Remove Curse' and Player.BuffsExist('Bload Oath (curse)')
         if not (safe_move or curse_rescue):
             return False
@@ -1430,19 +1496,37 @@ def cast_action(cast, spell, *args):
     return True
 
 
-def arm_weapon_special(slot):
-    if (_flow['ability_used'] or Player.HasSpecial or Timer.Check('weaponspecial_arm') or
-            not weapon_ready()):
+def mortal_strike_timer(serial):
+    return 'dexxer_mortal_strike_%X' % serial
+
+
+def arm_weapon_special(slot, opening_target=None, override_key=None):
+    if _flow['ability_used']:
+        return False
+    if opening_target is None and (Player.HasSpecial or Timer.Check('weaponspecial_arm') or
+                                   (not override_key and weapon_special_on_cooldown())):
+        return False
+    if not weapon_ready():
         return False
     if Player.SpellIsEnabled('Onslaught') or Timer.Check('blockspecials'):
         return False
+    mortal_cooldown = 0
+    if slot == 'secondary' and not override_key:
+        mortal_cooldown = getattr(weapons.get(weapon_set), 'mortal_strike_cooldown_ms', 0)
+        target = _flow['last_attack'] if opening_target is None else opening_target
+        if mortal_cooldown and Timer.Check(mortal_strike_timer(target)):
+            return False
     if slot == 'primary':
         Player.WeaponPrimarySA()
     else:
         Player.WeaponSecondarySA()
+    _flow['special_was_armed'] = Player.HasSpecial
+    _flow['special_clear_requested'] = False
     _flow['ability_used'] = True
     _flow['special_slot'] = slot
+    _flow['override_key'] = override_key
     _flow['special_weapon'] = equippedweapon.Serial
+    _flow['mortal_strike_cooldown_ms'] = mortal_cooldown
     Timer.Create('weaponspecial_arm', WEAPON_SPECIAL_ARM_DEBOUNCE_MS)
     return True
 
@@ -1651,6 +1735,80 @@ def pick_weapon_special(nearest, weapon):
 
     return weapon.singleenemyspecial
 
+
+def preferred_weapon_special(weapon, nearest=None, multiple=False):
+    if getattr(weapon, 'mortal_strike_cooldown_ms', 0):
+        target = _flow['last_attack'] if nearest is None else nearest.Serial
+        if sv['use_weaponspecialsecondary'] != 0 and not Timer.Check(mortal_strike_timer(target)):
+            return 'secondary'
+        return 'primary'
+    if multiple:
+        return weapon.multienemyspecial
+    if nearest is not None and sv['use_smart_specials'] == 1:
+        return pick_weapon_special(nearest, weapon)
+    return weapon.singleenemyspecial
+
+
+def ready_override_slots(mode):
+    # Least recently consumed first. Equal timestamps favor primary.
+    now = time.time()
+    ready = []
+    for slot in ('primary', 'secondary'):
+        key = mode + '_' + slot
+        if sv.get(key) != 1 or not sv['use_weaponspecial' + slot]:
+            continue
+        last = _flow.get(key)
+        if last is None or now >= last + sv.get(key + '_ms', 0) / 1000.0:
+            ready.append(slot)
+    return sorted(ready, key=lambda slot: _flow.get(mode + '_' + slot, -1))
+
+
+def prepare_override_special(mode, opening_target):
+    if sv['disable_weaponspecials'] == 1:
+        return
+    slots = ready_override_slots(mode)
+    if opening_target is not None:
+        slots.sort(key=lambda slot: not sv.get(mode + '_' + slot + '_reset'))
+        if not slots or not sv.get(mode + '_' + slots[0] + '_reset'):
+            opening_target = None
+    if Player.HasSpecial and opening_target is None:
+        if (_flow.get('special_slot') and not _flow['special_clear_requested'] and
+                (_flow['special_slot'] not in slots or
+                 _flow.get('override_key') != mode + '_' + _flow['special_slot'])):
+            clear_weapon_special()
+        return
+    for slot in slots:
+        key = mode + '_' + slot
+        # Selecting the same queued ability again would toggle it off.
+        if (Player.HasSpecial and _flow['special_slot'] == slot and
+                _flow['special_weapon'] == equippedweapon.Serial):
+            _flow['override_key'] = key
+            _flow['mortal_strike_cooldown_ms'] = 0
+            return
+        name = getattr(weapons[weapon_set], 'weaponspecial_' + slot)
+        if Player.Mana >= get_weaponabilitiesmanacost(weapon_special_base_mana(name)):
+            target = opening_target if sv.get(key + '_reset') else None
+            if arm_weapon_special(slot, target, key) and sv['use_messages'] == 1:
+                Player.HeadMessage(70, name)
+            return
+
+
+def prepare_mortal_strike_opener(nearest):
+    weapon = weapons.get(weapon_set)
+    if (not getattr(weapon, 'mortal_strike_cooldown_ms', 0) or
+            nearest.Serial == _flow['last_attack'] or sv['disable_weaponspecials'] == 1 or
+            sv['use_weaponspecialsecondary'] == 0):
+        return
+    if Timer.Check(mortal_strike_timer(nearest.Serial)):
+        if (Player.HasSpecial and _flow['special_slot'] == 'secondary' and
+                _flow['special_weapon'] == equippedweapon.Serial and
+                not _flow['special_clear_requested']):
+            clear_weapon_special()
+        return
+    if Player.Mana >= get_weaponabilitiesmanacost(30):
+        if arm_weapon_special('secondary', opening_target=nearest.Serial) and sv['use_messages'] == 1:
+            Player.HeadMessage(70, weapon.weaponspecial_secondary)
+
 def honorable_execution(nearest):
     # Bushido finisher — fire only when killshot likely.
     # On kill: -resist self-debuff suppressed, +HCI/+SSI ~20s reward buff.
@@ -1683,6 +1841,24 @@ def honorable_execution(nearest):
     Timer.Create('he_cd', 1500)
     Timer.Create('blockspecials', 1500)
 
+def cast_flaming_shot(target):
+    if (sv.get('use_flaming_shot') != 1 or Timer.Check('flaming_shot_retry') or
+            Player.Paralized or not Player.Visible or Player.BuffsExist('Bload Oath (curse)') or
+            Player.Mana < int(30 * (1 - lmc)) or Player.GetRealSkillValue('Archery') < 90 or
+            target.Deleted or getattr(target, 'IsGhost', False) or
+            not 0 <= Player.DistanceTo(target) <= 10 or not weapon_ready()):
+        return
+    cast_time = calc_castspeed(2250)
+    if start_cursor('flaming_shot', target, lambda: Spells.CastMastery('Flaming Shot'), cast_time + 1250):
+        _flow['spell_used'] = True
+        Timer.Create('spells', cast_time + _cached_castpause)
+        # Throttle rejected attempts. A consumed cursor leaves only cast recovery.
+        Timer.Create('flaming_shot_retry', 8000)
+        if sv['use_messages'] == 1:
+            Player.HeadMessage(68, "Flaming Shot!")
+        service_cursor()
+
+
 def playingtheodds():
     if sv['use_playingtheodds'] == 1:
         if not Player.BuffsExist("Playing The Odds Debuff") and Player.Mana >= (25 - (25 * lmc)):        
@@ -1691,7 +1867,7 @@ def playingtheodds():
                 if not cast_action(Spells.CastMastery, "Playing The Odds"):
                     return
                 Timer.Create('spells',calc_castspeed(2250) + _cached_castpause)
-                Timer.Create('odds',95000)           
+                Timer.Create('odds',30000)           
             
             
 def curseweapon(): 
@@ -2168,6 +2344,36 @@ def attuneweapon():
                 Timer.Create('attuneweapon',120000)
                 Timer.Create('spells',calc_castspeed_chiv_sw(1000) + _cached_castpause)
 
+def keep_mana_shield():
+    if (sv.get('use_mana_shield') != 1 or Timer.Check('mana_shield_retry') or
+            not Player.Visible or Player.BuffsExist('Mana Shield') or
+            Player.Mana < int(40 * (1 - lmc)) or Player.GetRealSkillValue('Spellweaving') < 90):
+        return
+    if cast_action(Spells.CastMastery, 'Mana Shield'):
+        Timer.Create('spells', calc_castspeed_chiv_sw(2250) + _cached_castpause)
+        Timer.Create('mana_shield_retry', 8000)
+        if sv['use_messages'] == 1:
+            Player.HeadMessage(68, "Mana Shield!")
+
+
+def summon_reaper(target):
+    if (sv.get('use_summon_reaper') != 1 or Timer.Check('summon_reaper_retry') or
+            Player.Paralized or not Player.Visible or Player.BuffsExist('Bload Oath (curse)') or
+            Player.FollowersMax - Player.Followers < 4 or
+            Player.Mana < int(50 * (1 - lmc)) or Player.GetRealSkillValue('Spellweaving') < 90 or
+            target.Deleted or getattr(target, 'IsGhost', False) or
+            not 0 <= Player.DistanceTo(target) <= 10):
+        return
+    cast_time = calc_castspeed_chiv_sw(2250)
+    if start_cursor('reaper', target, lambda: Spells.CastMastery('Summon Reaper'), cast_time + 1250):
+        _flow['spell_used'] = True
+        Timer.Create('spells', cast_time + _cached_castpause)
+        Timer.Create('summon_reaper_retry', 8000)
+        if sv['use_messages'] == 1:
+            Player.HeadMessage(68, "Summon Reaper!")
+        service_cursor()
+
+
 def castsummonfey():
     global guardme
     if sv['use_summonfeys'] == 1:
@@ -2557,6 +2763,7 @@ def backstab_cycle_attack(nearest, nearby_enemies):
             _backstab_stealth_requested = False
         elif (shadow_strike_slot() is not None and
                 sv['disable_weaponspecials'] != 1 and
+                not weapon_special_on_cooldown() and
                 Timer.Check('weaponspecial_mana') == False and
                 Player.Mana >= backstab_reserved_mana()):
             arm_shadow_strike()
@@ -2596,7 +2803,7 @@ def backstab_cycle_attack(nearest, nearby_enemies):
             reset_backstab_cycle(clear_target=False)
             return True
         if Player.HasSpecial:
-            Player.WeaponClearSA()
+            clear_weapon_special()
         arm_backstab()
         if Player.SpellIsEnabled("Backstab"):
             if not Player.WarMode:
@@ -2616,7 +2823,7 @@ def backstab_cycle_attack(nearest, nearby_enemies):
 
     if _backstab_state == BACKSTAB_STATE_FINAL:
         if Player.HasSpecial:
-            Player.WeaponClearSA()
+            clear_weapon_special()
         if (Timer.Check('backstab_lock') == False and
                 Timer.Check('weaponspecial_mana') == False):
             reset_backstab_cycle(clear_target=False)
@@ -2657,7 +2864,7 @@ def arm_ninjitsu_attack(move=None):
     if _flow['ability_used']:
         return True
     if Player.HasSpecial:
-        Player.WeaponClearSA()
+        clear_weapon_special()
     if Player.SpellIsEnabled(move_name):
         return True
     if Timer.Check('ninjitsu_move') != False or Player.Paralized:
@@ -2683,13 +2890,39 @@ def weapon_special_active_or_pending():
             Timer.Check('weaponspecial_arm') != False or
             Timer.Check('blockspecials') != False)
 
-def track_weapon_special_state():
-    global _weapon_special_was_armed
+def clear_weapon_special():
+    _flow['special_clear_requested'] = True
+    Player.WeaponClearSA()
 
+
+def track_weapon_special_state():
     has_special = Player.HasSpecial
-    if _weapon_special_was_armed and not has_special:
-        Timer.Create('weaponspecial_mana', WEAPON_SPECIAL_REPEAT_WINDOW_MS)
-    _weapon_special_was_armed = has_special
+    if not has_special:
+        # Razor clears the active flag when the server consumes the special.
+        if _flow['special_was_armed'] and not _flow['special_clear_requested']:
+            Timer.Create('weaponspecial_mana', WEAPON_SPECIAL_REPEAT_WINDOW_MS)
+            _flow['last_weapon_special_at'] = time.time()
+            key = _flow.get('override_key')
+            if key:
+                _flow[key] = _flow['last_weapon_special_at']
+            mortal_cooldown = _flow.get('mortal_strike_cooldown_ms', 0)
+            target = _flow['last_attack']
+            if mortal_cooldown and target:
+                current = _current_weapon()
+                if current is not None and current.Serial == _flow['special_weapon']:
+                    Timer.Create(mortal_strike_timer(target), mortal_cooldown)
+        _flow['override_key'] = None
+        _flow['special_clear_requested'] = False
+    _flow['special_was_armed'] = has_special
+
+
+def weapon_special_on_cooldown():
+    milliseconds = sv.get('weapon_special_cooldown_ms', 0)
+    if milliseconds <= 0:
+        return False
+    track_weapon_special_state()
+    last_used = _flow['last_weapon_special_at']
+    return last_used is not None and time.time() < last_used + milliseconds / 1000.0
 
 def prearm_weaponspecial():
     # Pre-arm the single-target weapon special so the FIRST swing on the next mob
@@ -2714,7 +2947,7 @@ def prearm_weaponspecial():
         return
     if sv['disable_weaponspecials'] == 1:
         if Player.HasSpecial:
-            Player.WeaponClearSA()
+            clear_weapon_special()
         return
     if Player.HasSpecial:
         return
@@ -2726,15 +2959,14 @@ def prearm_weaponspecial():
         return
     if Player.Mana < get_weaponabilitiesmanacost(30):
         return
-    w = weapons.get(weapon_set)
-    if w is None:
+    if sv.get('override_single'):
         return
-    if w.singleenemyspecial == "primary" and sv['use_weaponspecialprimary'] != 0:
-        if not arm_weapon_special('primary'):
-            return
-    elif w.singleenemyspecial == "secondary" and sv['use_weaponspecialsecondary'] != 0:
-        if not arm_weapon_special('secondary'):
-            return
+    w = weapons.get(weapon_set)
+    if w is None or getattr(w, 'mortal_strike_cooldown_ms', 0):
+        return
+    slot = preferred_weapon_special(w)
+    if slot in ('primary', 'secondary') and sv['use_weaponspecial' + slot] != 0:
+        arm_weapon_special(slot)
 
 def fighting(nearest, victims_6, victims_10, nearby_enemies, attackrange_enemy_count):
 
@@ -2747,14 +2979,28 @@ def fighting(nearest, victims_6, victims_10, nearby_enemies, attackrange_enemy_c
         return
 
     if sv['disable_weaponspecials'] == 1 and Player.HasSpecial:
-        Player.WeaponClearSA()
+        clear_weapon_special()
     
+    mode = 'override_multi' if len(nearby_enemies) >= 2 else 'override_single'
+    override = sv.get(mode) == 1
+    opening_target = None
+    if nearest is not None and nearest.Serial != _flow['last_attack']:
+        opening_target = nearest.Serial
+        # A change in nearby mob count alone must never reset a cooldown.
+        for group in ('override_single', 'override_multi'):
+            for slot in ('primary', 'secondary'):
+                key = group + '_' + slot
+                if sv.get(key + '_reset'):
+                    _flow.pop(key, None)
+    if Player.HasSpecial and _flow.get('override_key') and not override:
+        clear_weapon_special()
+
     if Player.BuffsExist('Bload Oath (curse)'):
-        slot = blood_oath_special_slot() if attackrange_enemy_count > 2 else None
+        slot = blood_oath_special_slot(mode) if attackrange_enemy_count > 2 else None
         if slot is None:
             if Player.WarMode:
                 Player.SetWarMode(False)
-            Player.WeaponClearSA()
+            clear_weapon_special()
             _flow['special_slot'] = None
             Timer.Create('weaponspecial_arm', 1)
             return
@@ -2762,13 +3008,14 @@ def fighting(nearest, victims_6, victims_10, nearby_enemies, attackrange_enemy_c
                             _flow['special_weapon'] == equippedweapon.Serial)
         if not known_whirlwind:
             if Player.HasSpecial:
-                Player.WeaponClearSA()
+                clear_weapon_special()
             _flow['special_slot'] = None
         if known_whirlwind and (Player.HasSpecial or Timer.Check('weaponspecial_arm')):
             if Player.HasSpecial:
                 engage_target(nearest)
             return
-        if arm_weapon_special(slot) and Player.HasSpecial:
+        key = mode + '_' + slot if override else None
+        if arm_weapon_special(slot, override_key=key) and Player.HasSpecial:
             engage_target(nearest)
 
     else:
@@ -2784,19 +3031,24 @@ def fighting(nearest, victims_6, victims_10, nearby_enemies, attackrange_enemy_c
                 firsthitmob = nearest.Serial
                 Timer.Create("hit",2000)
 
-        # Swing FIRST — every landed hit leeches HP (Vampiric Embrace).
-        # Attacking before arming specials re-locks the swing on the current mob
-        # immediately (esp. after a target switch) and lets specials ride it.
-        # Ensure war mode so swings actually happen if it dropped.
+        # Queue the opener before the first swing on a new mob.
+        if not ninjitsu_mode:
+            if override:
+                prepare_override_special(mode, opening_target)
+            else:
+                prepare_mortal_strike_opener(nearest)
+        # Engage before the regular rotation so swings keep leeching HP.
         engage_target(nearest)
         reaffirm_attack = False
+        # Override already chose a slot. Leave Bushido fallbacks available.
+        special_on_cooldown = override or weapon_special_on_cooldown()
 
         if (not ninjitsu_mode and sv['disable_weaponspecials'] != 1 and
-                Timer.Check("feint") == False):
+                not special_on_cooldown and Timer.Check("feint") == False):
             if equippedweapon and equippedweapon.ItemID == 0x27A9:
-                Player.HeadMessage(70,"Activate Feint!")
                 if not arm_weapon_special('primary'):
                     return
+                Player.HeadMessage(70,"Activate Feint!")
                 reaffirm_attack = True
                 Timer.Create("feint",6000)
                 Timer.Create('blockspecials',1500)                
@@ -2868,13 +3120,10 @@ def fighting(nearest, victims_6, victims_10, nearby_enemies, attackrange_enemy_c
 
                 if (not ninjitsu_mode and
                         sv['disable_weaponspecials'] != 1 and
+                        not special_on_cooldown and
                         not weapon_special_active_or_pending() and
                         Player.Mana >= single_special_mana):
-                    # Smart picker resolves slot from target context when enabled.
-                    if sv['use_smart_specials'] == 1:
-                        _resolved_slot = pick_weapon_special(nearest, weapons[ weapon_set ])
-                    else:
-                        _resolved_slot = weapons[ weapon_set ].singleenemyspecial
+                    _resolved_slot = preferred_weapon_special(weapons[weapon_set], nearest)
 
                     if _resolved_slot == "primary" and sv['use_weaponspecialprimary'] != 0:
                         if sv['use_messages'] == 1:
@@ -2900,7 +3149,7 @@ def fighting(nearest, victims_6, victims_10, nearby_enemies, attackrange_enemy_c
                                         
                 if (not ninjitsu_mode and
                         not weapon_special_active_or_pending() and
-                        (sv['disable_weaponspecials'] == 1 or
+                        (sv['disable_weaponspecials'] == 1 or special_on_cooldown or
                          Player.Mana < single_special_mana) and
                         sv['use_lightningstrike'] == 1 and
                         not Player.BuffsExist('Lightning Strike') and
@@ -2919,28 +3168,28 @@ def fighting(nearest, victims_6, victims_10, nearby_enemies, attackrange_enemy_c
                 requiredmana = 30 
             required_special_mana = get_weaponabilitiesmanacost(requiredmana)
         
-            # The short arm timer covers the server round-trip that flips
-            # HasSpecial true. The separate three-second mana timer never blocks
-            # re-arming, allowing specials on every 1.25-second swing.
             if (not ninjitsu_mode and
                     sv['disable_weaponspecials'] != 1 and
+                    not special_on_cooldown and
                     not weapon_special_active_or_pending() and
                     Player.Mana >= required_special_mana):
 
-                if weapons[ weapon_set ].multienemyspecial == "primary" and sv['use_weaponspecialprimary'] != 0:
+                weapon = weapons[weapon_set]
+                _resolved_slot = preferred_weapon_special(weapon, nearest, multiple=True)
+                if _resolved_slot == "primary" and sv['use_weaponspecialprimary'] != 0:
                     if sv['use_messages'] == 1:
                         Player.HeadMessage(70,"%s"% weapons[ weapon_set ].weaponspecial_primary)
                     if not arm_weapon_special('primary'):
                         return
                     reaffirm_attack = True
-                elif weapons[ weapon_set ].multienemyspecial == "secondary" and sv['use_weaponspecialsecondary'] != 0:
+                elif _resolved_slot == "secondary" and sv['use_weaponspecialsecondary'] != 0:
                     if sv['use_messages'] == 1:
                         Player.HeadMessage(70,"%s"% weapons[ weapon_set ].weaponspecial_secondary)
                     if not arm_weapon_special('secondary'):
                         return
                     reaffirm_attack = True
 
-                else:
+                elif not getattr(weapon, 'mortal_strike_cooldown_ms', 0):
                     if sv['use_weaponspecialsecondary'] != 0:
                         if sv['use_messages'] == 1:
                             Player.HeadMessage(80,"Secondary Attack!")
@@ -2951,7 +3200,7 @@ def fighting(nearest, victims_6, victims_10, nearby_enemies, attackrange_enemy_c
  
             elif (not ninjitsu_mode and
                     not weapon_special_active_or_pending() and
-                    (sv['disable_weaponspecials'] == 1 or
+                    (sv['disable_weaponspecials'] == 1 or special_on_cooldown or
                      Player.Mana < required_special_mana) and
                     sv['use_momentumstrike'] == 1 and
                     not Player.BuffsExist('Momentum Strike') and
@@ -3024,7 +3273,9 @@ def publish_combat_activity(victims_dist):
     slot = None
     if (_flow['combat'] and len(victims_dist) > 2 and
             Player.BuffsExist('Bload Oath (curse)') and weapon_ready()):
-        slot = blood_oath_special_slot()
+        nearby = sum(1 for mob, distance in victims_dist if distance <= sv.get('nearbyrange', 1))
+        mode = 'override_multi' if nearby >= 2 else 'override_single'
+        slot = blood_oath_special_slot(mode)
     _flow['blood_oath_whirlwind'] = (
         slot is not None and _flow['special_slot'] == slot and
         _flow['special_weapon'] == equippedweapon.Serial)
@@ -3082,14 +3333,16 @@ def attack_lighthouse(item):
         Timer.Create('attack_keepalive', 1000)
 
 
-def blood_oath_special_slot():
-    if sv['disable_weaponspecials'] == 1 or Player.Mana < get_weaponabilitiesmanacost(15):
+def blood_oath_special_slot(mode=None):
+    override = sv.get(mode) == 1
+    if (sv['disable_weaponspecials'] == 1 or (not override and weapon_special_on_cooldown()) or
+            Player.Mana < get_weaponabilitiesmanacost(15)):
         return None
     weapon = weapons[weapon_set]
-    if weapon.weaponspecial_primary == 'Whirlwind' and sv['use_weaponspecialprimary'] != 0:
-        return 'primary'
-    if weapon.weaponspecial_secondary == 'Whirlwind' and sv['use_weaponspecialsecondary'] != 0:
-        return 'secondary'
+    slots = ready_override_slots(mode) if override else ('primary', 'secondary')
+    for slot in slots:
+        if getattr(weapon, 'weaponspecial_' + slot) == 'Whirlwind' and sv['use_weaponspecial' + slot] != 0:
+            return slot
     return None
 
 
@@ -3263,10 +3516,15 @@ def run_tick():
         legendarycheck()
         Timer.Create("sv_refresh", 2500)
 
+    # Melee approach must see 2-3 tiles even with AttackRange set to 1.
+    approach_enabled = (sv['activeattack'] == 1 and
+                        (sv.get('use_move_closer_message') == 1 or sv.get('use_auto_move_closer') == 1) and
+                        not _is_ranged_build)
+
     # Cache the mob scan (~200ms) — mobs_list runs a full Mobiles.ApplyFilter,
     # the loop's single most expensive call. Targeting stays responsive.
     if Timer.Check("mobscan") == False:
-        scan_range = sv['attackrange']
+        scan_range = max(3, sv['attackrange']) if approach_enabled else sv['attackrange']
         if sv['activeattack'] == 1 and sv.get('use_honor', 0) == 1:
             scan_range = max(scan_range, min(sv['honordistance'], 12))
         _victims_cache = mobs_list(scan_range)
@@ -3298,7 +3556,8 @@ def run_tick():
     has_nearby_mobs = bool(victims) or lighthouse is not None
     combat_dist = victims_dist if lighthouse is None else [(lighthouse, Player.DistanceTo(lighthouse.Serial))]
     publish_combat_activity(combat_dist)
-    check_move_closer(victims_dist)
+    approach_dist = [(m, d) for m, d in honor_victims_dist if 0 <= d <= 3] if approach_enabled else []
+    check_move_closer(approach_dist)
 
     advance_equipment()
     if sv['activeattack'] == 1:
@@ -3381,7 +3640,7 @@ def run_tick():
             
         # Approaching (not yet in melee) — pre-arm so the FIRST swing is a special.
         # In melee, fighting() owns the rotation.
-        if Player.DistanceTo(nearest) > 1:
+        if Player.DistanceTo(nearest) > 1 and not (sv.get('override_multi') and len(nearby_enemies) >= 2):
             prearm_weaponspecial()
 
         # Defense has first claim on casting; attacking continues in fighting().
@@ -3390,26 +3649,31 @@ def run_tick():
         auto_move_closer(nearest)
         if not victims_6:
             run_spell_priority((removepoison, removecurse, closewounds))
-        run_spell_priority((curseweapon, combat_buffs, attuneweapon, immolatingweapon, counterattack,
+        run_spell_priority((keep_mana_shield, curseweapon, combat_buffs, attuneweapon,
+                            immolatingweapon, counterattack,
                             lambda: castmirrorimage(True), lambda: holylight(victims_3)))
         if sv['use_thunderstorm'] == 1 and len(victims_9) - len(victims_1) > 3:
             run_spell_priority((thunderstorm,))
-        run_spell_priority((playingtheodds, castsummonfey, checkwhitetigerform))
+        run_spell_priority((lambda: summon_reaper(nearest), playingtheodds,
+                            lambda: cast_flaming_shot(nearest), castsummonfey, checkwhitetigerform))
         Misc.Pause(100)
             
     elif lighthouse is not None and sv['activeattack'] == 1:
         _flow['target'] = 0
         attack_lighthouse(lighthouse)
-        run_spell_priority((evasion, checkhits, divinefury_lowstam))
+        run_spell_priority((evasion, checkhits, divinefury_lowstam, keep_mana_shield))
         Misc.Pause(100)
     else:
         
         _flow['target'] = 0
         if sv['activeattack'] == 1 and honor_victims_dist:
             prepare_honor(None, honor_victims_dist)
+        approaching = approach_dist and sv.get('use_auto_move_closer') == 1
+        if approaching:
+            auto_move_closer(min(approach_dist, key=lambda pair: pair[1])[0])
         if not any(Player.DistanceTo(m) <= 6 for m in victims):
             run_spell_priority((removepoison, removecurse, closewounds))
-        run_spell_priority((evasion, checkhits, curseweapon, divinefury_lowstam))
+        run_spell_priority((evasion, checkhits, curseweapon, divinefury_lowstam, keep_mana_shield))
         if not has_nearby_mobs:
             run_spell_priority((maintain_spellweaving_gifts,))
         run_spell_priority((castsummonfey, checkwhitetigerform))
@@ -3439,7 +3703,7 @@ def run_tick():
         # No mobs in range — throttle harder to cut idle CPU between spawns.
         # Combat branch pacing is untouched.
         job = _flow['cursor']
-        if not (job and job['kind'] == 'honor' and not job.get('cancel')):
+        if not approaching and not (job and job['kind'] == 'honor' and not job.get('cancel')):
             Misc.Pause(_IDLE_PAUSE_EXTRA)
 
     release_one_mirror_image(has_nearby_mobs)

@@ -2,28 +2,32 @@
 
 By Mike|Walker
 
-An all-in-one Razor Enhanced combat script for melee, Sampire, Ninja, Archer, Thrower, pet and summon templates. It was mainly tested on UOAlive, so some spell names, item properties or context-menu entries may need adjustment on other shards.
+Razor Enhanced combat automation for melee, Sampire, Ninja, Archer, Thrower, pet and summon templates. [See the changelog](CHANGELOG.md).
 
-Version history: [CHANGELOG.md](CHANGELOG.md)
+## Choose one edition
 
-The GUMP groups controls into Main, Fight, Magic, Pots and Slayer tabs.
+**Run only one edition at a time.** Stop both Python scripts before starting C#, or stop C# before switching back. Both editions use the same character profiles.
 
-![Gump Script options](attackscriptgump-1.42.png "Gump Script Options")
+| Edition | Files | How to start |
+| --- | --- | --- |
+| C# | [AttackScript_MikeWalker.cs](AttackScript_MikeWalker.cs) | Add it to Razor Enhanced’s C# scripts and start it once with Loop off. |
+| Python | [AttackScript_MikeWalker.py](AttackScript_MikeWalker.py) and [AttackScript_MikeWalker_GUMP.py](AttackScript_MikeWalker_GUMP.py) | Put both files in the same folder. Start the attack script first, then start the GUMP in Loop mode. |
 
-## Requirements
+### C# controls
 
-- Razor Enhanced 0.8.2.215 or newer with the corrected skill names.
-- `AttackScript_MikeWalker.py` and `AttackScript_MikeWalker_GUMP.py` stored in the same script folder.
-- The required skills, mana, items and expansions for the options you enable.
+- **Minimize** keeps combat running. The compact bar lets you toggle attacks or press **+** to restore the full GUMP.
+- **Themes** offers Moonforge, Dragonfire, Verdant Oath and Astral Veil using standard UO artwork. The theme and compact state are saved per character.
+- Toggles apply immediately. Use **Save** for text fields and the Special Overrides panel. The Fight tab shows which override modes are enabled.
 
-## Setup
+The C# edition compiled against Razor Enhanced 1.0.0.14 using its bundled `Newtonsoft.Json.dll`. Offline simulations covered key controls and combat scenarios. Live shard timing and GUMP appearance remain unverified.
 
-1. Add both Python files to the Razor Enhanced Scripts list.
-2. Start `AttackScript_MikeWalker.py` first.
-3. Set `AttackScript_MikeWalker_GUMP.py` to Loop mode and start it.
-4. Configure the options in the GUMP and press `SaveSettings`.
+### Python controls
 
-The attack script loads the saved settings the next time it starts. The GUMP only needs to run when you want to view or change those settings. `Attack Off` pauses automatic combat immediately.
+Use Razor Enhanced 0.8.2.215 or newer with corrected skill names. Configure options in the GUMP and press **SaveSettings**. The attack script can keep running after you stop the GUMP. **Attack Off** pauses automatic combat.
+
+![Python GUMP showing the Main tab](attackscriptgump-1.42.png)
+
+The Python edition was mainly tested on UOAlive. Spell names, item properties and context menus may vary by shard. Both editions require the skills, mana, items and expansions for your selected options.
 
 ## Character profiles
 
@@ -45,7 +49,7 @@ The GUMP hides options when the character does not meet their skill requirements
 - Blue mobiles and red humans are excluded by default. Both filters can be changed in the GUMP, but enabling them can attack players or other unintended targets.
 - For melee builds, an adjacent enemy takes priority over a distant target. Otherwise, targets remain stable until invalid, outranked or stalled for eight seconds without progress.
 - `Move Closer Msg` under `3: Attacks` warns melee characters after the nearest mob stays 2-3 tiles away for one second, repeating every three seconds. It defaults to on.
-- `Auto Move Closer` under `3: Attacks` is off by default. With Attack on, it approaches a selected mob from 2-3 tiles away, stopping within one tile. It moves one pathfinding step at a time and pauses while hidden, paralyzed, casting or under Blood Oath. Both toggles save per character; ranged builds are excluded. Keep `AttackRange` at least 3 to detect mobs throughout this range.
+- `Auto Move Closer` under `3: Attacks` is off by default. With Attack on, it approaches a selected mob from 2-3 tiles away, stopping within one tile. It moves one pathfinding step at a time and pauses while hidden, paralyzed, casting or under Blood Oath. Both toggles save per character; ranged builds are excluded. Both features detect mobs at 2–3 tiles even with `AttackRange` set to 1 and Honor disabled. Attack range stays unchanged.
 - Distance markers show whether the selected target is within the configured combat range.
 - Pet Sync sends `all kill` when the selected target changes without repeating the command on every loop.
 
@@ -57,13 +61,40 @@ The script scans ground items within `AttackRange` for `0x4724` (intact), `0x998
 
 ## Weapon abilities
 
+### Default rotation
+
+**Fight → Special CD (ms)** sets the shared wait between automatic weapon specials for modes without overrides. Enter `0` for no extra wait or `1500` for 1.5 seconds. The timer starts when Razor reports a consumed special.
+
 The script recognizes the equipped weapon and selects its configured single-target or multi-target ability. Weapon abilities are re-armed after they are consumed so fast weapons can use them on successive swings. The three-second repeated-special mana penalty is included when checking whether enough mana is available; it does not impose a three-second attack delay.
 
 - Single target: uses the configured primary or secondary ability. Optional Smart Specials can favor Mortal Strike, Paralyzing Blow, Concussion Blow or Armor Ignore for selected targets.
 - Multiple targets: uses the configured group ability, normally Whirlwind when the weapon supports it.
-- With weapon specials enabled, Lightning Strike is the low-mana single-target fallback and Momentum Strike is the low-mana multi-target fallback.
-- `Weapon Specials Off`: disables primary and secondary weapon abilities. Lightning Strike becomes the normal enabled single-target move, and Momentum Strike can be used against multiple targets; Focus Attack, Death Strike, Onslaught and other spell-based moves still work.
+- When enabled, Lightning Strike (single) and Momentum Strike (multi) can fill cooldowns or low-mana gaps. Neither uses the weapon special cooldown.
+- `Weapon Specials Off` (`Specials OFF` in C#) disables primary and secondary weapon abilities. Lightning Strike becomes the normal enabled single-target move, and Momentum Strike can be used against multiple targets; Focus Attack, Death Strike, Onslaught and other spell-based moves still work.
 - A readied weapon ability is not overwritten by Lightning Strike, Momentum Strike or another combat move.
+
+### Special Overrides
+
+Open **Fight → Special Overrides**, enable Single Target, Multi Target or both, then choose the slots and click **Save**. Each enabled mode replaces the default rotation and shared cooldown. An unchecked mode keeps the default behavior.
+
+- With both slots enabled, the script alternates when both are ready. If only one is ready, it can repeat.
+- **Reset** clears that slot’s cooldown on each target change and gives it opening priority. If both resets are checked, Primary goes first.
+- Cooldowns use whole milliseconds. Skill, mana and weapon requirements still apply.
+
+**Example for Executioner’s Axe and Crescent Blade**
+
+| Mode | Primary | Primary reset | Secondary | Secondary reset |
+| --- | --- | --- | --- | --- |
+| Single target | Enabled, 0 ms | Off | Enabled, 12000 ms | On |
+| Multi target | Enabled, 0 ms | Off | Enabled, 12000 ms | On |
+
+These settings open with Mortal Strike on each target switch. Between Mortal Strikes, the axe uses Bleed Attack and the blade uses Double Strike. Overrides apply across weapons. With overrides disabled, these two weapons have a built-in 12-second Mortal Strike timer per mob, including when you switch back to that mob.
+
+## Masteries and combat spells
+
+- **Magic → Mana Shield** requires 90 base Spellweaving. The script checks for the buff before recasting.
+- **Magic → Summon Reaper** requires 90 base Spellweaving, four free follower slots and a target within 10 tiles.
+- **Fight → Flaming Shot** requires 90 base Archery and a target within 10 tiles. Playing the Odds uses a 30-second retry interval.
 
 Available combat options also include Honor, Enemy of One, Divine Fury, Consecrate Weapon, Holy Light, Counter Attack, Confidence, Evasion, Onslaught, Honorable Execution, Curse Weapon and Playing the Odds. Spellweaving support includes Arcane Focus, Summon Fey, Immolating Weapon, Attune Weapon and Thunderstorm.
 
@@ -100,12 +131,12 @@ Blood Oath handling takes priority over normal combat:
 - The script warns the player and leaves War mode when combat is blocked. Permitted Whirlwind combat keeps War mode active.
 - If Enchanted Apples are enabled and an apple is in the backpack, it attempts to use one. The 60-second cooldown starts only after consumption is confirmed. Rejected uses retry after three seconds without pausing combat.
 - Apples are used only for Blood Oath, not for other curses.
-- If the apple is missing, cooling down or unsuccessful, the script attempts Remove Curse when enabled.
+- If the curse persists, Python attempts Remove Curse when enabled. C# waits until no detected enemy is within six tiles and no lighthouse is targeted.
 - While Blood Oath remains active, the only permitted attack is Whirlwind with more than two attackable mobiles within `AttackRange`. Other weapon abilities and normal single-target attacks are cleared or blocked.
 
 ## Slayer sets
 
-The `Slayer Sets` tab manages per-character weapons and talismans for Undead, Repond, Arachnid, Reptile, Demon, Elemental, Fey and Eodon targets.
+The `Slayer` tab manages per-character weapons and talismans for Undead, Repond, Arachnid, Reptile, Demon, Elemental, Fey and Eodon targets.
 
 - Target an item to register it as a weapon or talisman.
 - Enable automatic weapon swapping, talisman swapping or both.
@@ -124,7 +155,7 @@ The `Slayer Sets` tab manages per-character weapons and talismans for Undead, Re
 
 ## Loot and backpack handling
 
-- `MoveArtisToLootBag` scans for the artifacts listed in the script every ten seconds once previous work has finished, then moves them into a selected bag across ticks with 600 ms between moves. Use the GUMP to select a bag inside the backpack. If the saved bag cannot be found, automatic movement pauses and warns you to select a new bag through the GUMP.
+- `MoveArtisToLootBag` (`Artifacts to bag` in C#) scans for the artifacts listed in the script every ten seconds once previous work has finished, then moves them into a selected bag across ticks with 600 ms between moves. Use the GUMP to select a bag inside the backpack. If the saved bag cannot be found, automatic movement pauses and warns you to select a new bag through the GUMP.
 - Chest of Heirlooms items are discovered every ten seconds and dropped onto nearby ground tiles across ticks. Ground-drop attempts are paced 600 ms apart and checked for success; same-graphic decoy items are skipped.
 - Bag of Sending support sends gold to the bank when the character is close to the weight limit and warns about missing bags or low charges.
 
@@ -133,12 +164,12 @@ The `Slayer Sets` tab manages per-character weapons and talismans for Undead, Re
 - Common animals and summons are ignored by default. Character-specific mobile names, summon names and serials can also be stored in the settings file.
 - `Ignore Target` permanently ignores one targeted mobile for the current character. `Unignore Target` removes it from the saved ignore list.
 - Rare-mob detection can mark a rare and optionally stop combat.
-- Legendary and astral pet journal alerts display repeated warnings and run a blocking alarm. Combat remains frozen during the alert to avoid attacking the spawned pet.
-- The main loop recovers from occasional mobile, targeting and API errors. Repeated errors produce a louder warning instead of failing silently.
+- Legendary and astral pet alerts pause the Python script during the alarm. C# displays a warning and plays a sound while combat continues.
+- Both editions retry transient errors. The C# script stops after ten consecutive tick errors.
 
 ## Optional companion coordination
 
-Only the attack script and GUMP are required. Optional external scripts can read `attack_combat_busy` and `attack_inventory_busy` to defer background work, reserve targeting with `attack_external_target_busy`, and read the selected target through `attack_selected_target`. Missing timers do not block standalone operation.
+Each edition works without companion scripts. Optional external scripts can read `attack_combat_busy` and `attack_inventory_busy` to defer background work, reserve targeting with `attack_external_target_busy`, and read the selected target through `attack_selected_target`. Missing timers do not block standalone operation.
 
 Lootmaster pauses during combat only if its own version implements these checks. The original Lootmaster does not automatically pause because the attack script is running.
 

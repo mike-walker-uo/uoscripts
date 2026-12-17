@@ -317,6 +317,40 @@ class CombatFlowTests(unittest.TestCase):
         self.ns['run_spell_priority'](rotation)
         self.assertEqual(self.calls, ['Evasion', 'Confidence'])
 
+    def test_weapon_special_cooldown_starts_on_consumption_and_covers_both_slots(self):
+        self.hands['RightHand'] = self.item()
+        self.player.WeaponPrimarySA = lambda: setattr(self.player, 'HasSpecial', True)
+        self.ns.update(time=Obj(time=lambda: self.now / 1000.0),
+                       WEAPON_SPECIAL_REPEAT_WINDOW_MS=3000)
+        self.ns['sv']['weapon_special_cooldown_ms'] = 1500
+        arm = self.ns['arm_weapon_special']
+        self.assertTrue(arm('primary'))
+
+        self.tick(10000)
+        self.assertFalse(self.ns['weapon_special_on_cooldown']())
+        self.player.HasSpecial = False
+        self.assertFalse(arm('secondary'))
+        self.assertTrue(self.ns['Timer'].Check('weaponspecial_mana'))
+
+        self.tick(1499)
+        self.assertFalse(arm('secondary'))
+        self.tick(1)
+        self.assertTrue(arm('secondary'))
+
+    def test_script_cancellation_does_not_start_weapon_special_cooldown(self):
+        self.hands['RightHand'] = self.item()
+        self.player.WeaponPrimarySA = lambda: setattr(self.player, 'HasSpecial', True)
+        self.player.WeaponClearSA = lambda: setattr(self.player, 'HasSpecial', False)
+        self.ns.update(time=Obj(time=lambda: self.now / 1000.0),
+                       WEAPON_SPECIAL_REPEAT_WINDOW_MS=3000)
+        self.ns['sv']['weapon_special_cooldown_ms'] = 1500
+        arm = self.ns['arm_weapon_special']
+        self.assertTrue(arm('primary'))
+        self.ns['clear_weapon_special']()
+        self.tick(800)
+        self.assertTrue(arm('secondary'))
+        self.assertNotIn('weaponspecial_mana', self.timers)
+
     def test_only_one_attack_ability_per_tick(self):
         self.hands['RightHand'] = self.item()
         self.assertTrue(self.ns['arm_weapon_special']('primary'))
@@ -497,6 +531,105 @@ class CombatFlowTests(unittest.TestCase):
         self.assertEqual(self.timers['spells'], 1500)
         self.ns['run_tick']()
         self.assertEqual(self.calls.count(('cast', 'Mirror Image')), 1)
+
+    def test_flaming_shot_targets_after_attacking_and_uses_normal_recovery(self):
+        mob = self.mob(distance=8)
+        self.setup_loop([mob])
+        self.player.GetRealSkillValue = lambda name: 90
+        self.ns['sv'].update(use_flaming_shot=1, use_messages=0, weapon_special_cooldown_ms=10000)
+        self.ns['_flow']['last_weapon_special_at'] = 0.0
+        self.ns.update(_is_ranged_build=True, _cached_castpause=250, weapon_ready=lambda: True,
+                       time=Obj(time=lambda: self.now / 1000.0), calc_castspeed=lambda ms: ms,
+                       Spells=Obj(CastMastery=lambda name: self.calls.append(('cast', name))))
+        self.ns['Target'].HasTarget = lambda flag=None: (
+            bool(self.cursor) if flag is None else self.cursor == flag)
+
+        self.ns['run_tick']()
+        self.assertLess(self.calls.index('fighting'), self.calls.index(('cast', 'Flaming Shot')))
+        self.assertEqual(self.shared['attack_cursor_owner'], 'flaming_shot')
+        self.tick(2250)
+        self.cursor = 'Neutral'
+        self.ns['run_tick']()
+        self.assertIn(('target', mob.Serial), self.calls)
+        self.assertEqual(self.shared['attack_cursor_owner'], '')
+        self.assertEqual(self.calls.count(('cast', 'Flaming Shot')), 1)
+
+        self.tick(250)
+        self.ns['run_tick']()
+        self.assertEqual(self.calls.count(('cast', 'Flaming Shot')), 2)
+
+    def test_flaming_shot_protects_external_cursors_and_releases_failed_attempt(self):
+        mob = self.mob(distance=7)
+        self.player.GetRealSkillValue = lambda name: 90
+        self.ns['sv'].update(use_flaming_shot=1, use_messages=0)
+        self.ns.update(_cached_castpause=250, weapon_ready=lambda: True,
+                       calc_castspeed=lambda ms: ms,
+                       Spells=Obj(CastMastery=lambda name: self.calls.append(('cast', name))))
+        self.ns['Target'].HasTarget = lambda flag=None: (
+            bool(self.cursor) if flag is None else self.cursor == flag)
+        self.cursor = 'Beneficial'
+        self.ns['cast_flaming_shot'](mob)
+        self.assertEqual(self.calls, [])
+        self.cursor = False
+        self.ns['cast_flaming_shot'](mob)
+        self.tick(2250)
+        self.cursor = 'Harmful'
+        self.ns['service_cursor']()
+        self.assertEqual(self.cursor, 'Harmful')
+        self.cursor = False
+        self.tick(2250)
+        self.ns['service_cursor']()
+        self.assertEqual(self.shared['attack_cursor_owner'], '')
+        self.ns['cast_flaming_shot'](mob)
+        self.assertEqual(self.calls, [('cast', 'Flaming Shot')])
+
+    def test_archer_reaper_targets_ground_after_attacking_and_needs_four_free_slots(self):
+        mob = self.mob(distance=8)
+        mob.Position = Obj(X=8, Y=0, Z=5)
+        self.setup_loop([mob])
+        self.player.Position = Obj(X=0, Y=0, Z=5)
+        self.player.GetRealSkillValue = lambda name: 90
+        self.player.FollowersMax, self.player.Followers = 5, 2
+        self.ns['sv'].update(use_summon_reaper=1, use_messages=0)
+        self.ns.update(_is_ranged_build=True, _cached_castpause=250,
+                       calc_castspeed_chiv_sw=lambda ms: ms,
+                       Spells=Obj(CastMastery=lambda name: self.calls.append(('cast', name))))
+        self.ns['Target'].HasTarget = lambda flag=None: (
+            bool(self.cursor) if flag is None else self.cursor == flag)
+        self.ns['Target'].TargetExecute = lambda *xyz: self.target(xyz)
+        self.ns['run_tick']()
+        self.assertNotIn(('cast', 'Summon Reaper'), self.calls)
+
+        self.player.Followers = 1
+        self.calls.clear()
+        self.ns['run_tick']()
+        self.assertLess(self.calls.index('fighting'), self.calls.index(('cast', 'Summon Reaper')))
+        self.assertEqual(self.shared['attack_cursor_owner'], 'reaper')
+
+        self.tick(2250)
+        self.cursor = 'Neutral'
+        mob.Position.X = 9
+        self.ns['run_tick']()
+        self.assertIn(('target', (8, 0, 5)), self.calls)
+        self.assertEqual(self.shared['attack_cursor_owner'], '')
+        self.assertEqual(self.calls.count(('cast', 'Summon Reaper')), 1)
+
+    def test_mana_shield_waits_for_expiry_and_casts_in_combat(self):
+        self.setup_loop([self.mob(distance=1)])
+        self.player.GetRealSkillValue = lambda name: 90
+        self.ns['sv'].update(use_mana_shield=1, use_messages=0)
+        self.ns.update(_cached_castpause=250, calc_castspeed_chiv_sw=lambda ms: ms,
+                       Spells=Obj(CastMastery=lambda name: self.calls.append(('cast', name))))
+        self.buffs.add('Mana Shield')
+        self.ns['run_tick']()
+        self.assertNotIn(('cast', 'Mana Shield'), self.calls)
+        self.buffs.clear()
+        self.calls.clear()
+        self.ns['run_tick']()
+        self.assertLess(self.calls.index('fighting'), self.calls.index(('cast', 'Mana Shield')))
+        self.tick(3000)
+        self.ns['run_tick']()
+        self.assertEqual(self.calls.count(('cast', 'Mana Shield')), 1)
 
     def test_loop_casts_white_tiger_with_adjacent_mob(self):
         checkwhitetigerform = self.ns['checkwhitetigerform']
