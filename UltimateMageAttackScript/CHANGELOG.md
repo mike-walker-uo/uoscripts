@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.56 — Standalone C# edition — 2026-12-17
+
+- Combined Mage combat and the GUMP in [one C# script](MageAttackScript_MikeWalker.cs) with a compact attack bar and four themes.
+- Reused character profiles and added per-character theme and minimize settings.
+- Prioritized Nether Blast after self-care and added cancellation for late hostile cursors when attacks are paused.
+- Kept bandaging external and limited Magery healing and curing to clear areas.
+
+The Python scripts remain at 0.55.
+
 ## 0.55 - 2026-11-01
 
 ### Added

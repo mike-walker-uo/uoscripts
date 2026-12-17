@@ -2,32 +2,36 @@
 
 By Mike|Walker
 
-An all-in-one Razor Enhanced combat script for Mage, Mystic, Necromancer, Spellweaver, Bard, Tamer and summoner templates. It was mainly developed and tested on UOAlive, so shard rules, journal text and spell behavior may differ elsewhere.
+Razor Enhanced combat automation for Mage, Mystic, Necromancer, Spellweaver, Bard, Tamer and summoner builds. Developed primarily for UOAlive. [See the changelog](CHANGELOG.md).
 
-Version history: [CHANGELOG.md](CHANGELOG.md)
+## Choose one edition
 
-The GUMP groups controls into Main, Heal, Spells, Summon, Skills and Slayer tabs.
+**Run only one edition at a time.** Stop both Python scripts before starting C#, or stop C# before switching back. Keep the scripts in the same folder to reuse your character profile.
 
-![Gump Script options](magescriptgump-0.55.png "Gump Script Options")
+| Edition | Files | How to start |
+| --- | --- | --- |
+| C# 0.56 | [MageAttackScript_MikeWalker.cs](MageAttackScript_MikeWalker.cs) | Add this file to Razor Enhanced’s C# scripts. Start it once with **Loop off**. The GUMP opens automatically. |
+| Python 0.55 | [MageAttackScript_MikeWalker.py](MageAttackScript_MikeWalker.py) and [MageAttackScript_MikeWalker_GUMP.py](MageAttackScript_MikeWalker_GUMP.py) | Start the attack script first, then run the GUMP with **Loop on**. Press **SaveSettings** after configuring it. |
 
-## Requirements
+Both editions require ClassicUO with Razor Enhanced and the skills, spellbooks, masteries, mana and items for your enabled options. The Python edition requires Razor Enhanced 0.8.2.215 or newer and uses Windows `winsound` for spawn alerts.
 
-- Razor Enhanced 0.8.2.215 or newer.
-- ClassicUO with the Razor Enhanced plugin.
-- Windows for the legendary/astral spawn sound alarm (`winsound`).
-- `MageAttackScript_MikeWalker.py` and `MageAttackScript_MikeWalker_GUMP.py` stored in the same script folder.
-- Required skills, mana, spellbooks, masteries, expansions and items for the options you enable.
+### C# controls
 
-## Setup
+- **Minimize** keeps combat running. Toggle **Attack** on the compact bar or press **+** to restore the full GUMP.
+- **Themes** offers Moonforge, Dragonfire, Verdant Oath and Astral Veil. The script saves your theme and compact view per character.
+- Use **Next** and **Prev** to page through longer tabs. Click a section heading to collapse or expand it. Changes save automatically.
 
-1. Add both Python files to the Razor Enhanced Scripts list.
-2. Start `MageAttackScript_MikeWalker.py` first.
-3. Set `MageAttackScript_MikeWalker_GUMP.py` to Loop mode and start it.
-4. Configure options in the GUMP and press `SaveSettings`.
+The C# edition compiled against Razor Enhanced 1.0.0.14 using its bundled `Newtonsoft.Json.dll` and `IronPython.dll`. It passed 46 offline simulation checks. In-game timing and GUMP appearance still need live testing.
+
+### Python GUMP
+
+![Python 0.55 GUMP](magescriptgump-0.55.png)
+
+## Presets and settings
 
 The attack script loads the current character's saved settings when it starts. GUMP changes reach the running attack script immediately. `Attack Off` pauses offensive targeting while healing and safety handling remain available.
 
-The GUMP includes three starting presets:
+Choose a starting preset in the GUMP.
 
 - `Trash`: fast and mana-efficient attacks with expensive debuffs reduced.
 - `Boss`: stronger nukes, debuffs and defensive buffs.
@@ -37,7 +41,7 @@ Presets are starting points. Review enabled spells before entering combat.
 
 ## Character profiles
 
-Settings are stored beside the scripts in a separate file for each character:
+Each character has a settings file beside the scripts.
 
 ```text
 mage_settings_<character>_<serial>.json
@@ -49,7 +53,9 @@ These local files contain the character name, serial and personal preferences. K
 
 ## Combat priority and recovery
 
-The main loop gives survival and cast-state recovery priority over offense:
+In C#, a ready Nether Blast takes priority over pet care, optional buffs, summons and debuffs after player self-care. This keeps life leech available during combat. Pausing attacks cancels pending hostile targeting, including a spell cursor that arrives after pausing.
+
+The Python edition follows this order.
 
 1. Detect server cast failures, fizzles and interruptions.
 2. Resolve an existing target cursor before starting another spell.
@@ -142,8 +148,8 @@ The Slayer Books section scans equipped items and the backpack for Magery, Necro
 - Optional defensive maintenance includes Magic Reflect, Reactive Armor, Protection, Bless, Attune Weapon, Gift of Life, Gift of Renewal, Arcane Empowerment and mastery buffs.
 - Supported forms include Reaper Form, Wraith Form, Lich Form, Vampiric Embrace and Stone Form.
 - Gift of Renewal uses a 180-second retry interval for both player and pet handling.
-- Pet support includes bandages, Magery healing, Cleansing Winds, Bless, Gift of Life and Gift of Renewal.
-- Razor Enhanced's Bandage Agent and currently selected Dress list can be maintained from GUMP options.
+- In **C#**, Magery heals and cures for players and pets wait until enemies are clear. Manage bandaging separately in Razor Enhanced. In the pet settings, `Ext` means external bandaging and `Ext+M` adds Magery when clear.
+- In **Python**, the GUMP can control the Bandage Agent. Both editions can run the selected Dress list.
 
 ## Inventory and targeting options
 
@@ -153,7 +159,7 @@ Optional artifact sorting moves named items into a selected backpack bag outside
 
 Bard options include Discordance, Peacemaking, Area Peacemaking, Provocation and the Resilience, Perseverance, Inspire, Invigorate, Tribulation and Despair masteries. Instrument checks warn when no usable instrument is found.
 
-Tamer options support player Bandage Agent control, configurable pet-heal thresholds, pet cure, Bless and Spellweaving gifts. Pet target cursors are owned and resolved before another spell can begin.
+Tamer options support configurable pet-heal thresholds, pet cure, Bless and Spellweaving gifts. Pet target cursors are owned and resolved before another spell can begin.
 
 ## Safety and supplies
 
@@ -181,6 +187,6 @@ If using another shard, begin with offensive options disabled and verify spell n
 
 The mage attack script and GUMP work standalone. Shared inventory/combat timers coordinate only with external scripts that implement them; running the mage script does not automatically pause an unmodified Lootmaster.
 
-## Offline regression tests
+## Python regression tests
 
 From the repository root, run `python3 -m unittest discover -s UltimateMageAttackScript/tests -p 'test_*.py'`. Tests use mocks; optional helper integration checks skip when their scripts are absent. Live shard behavior still requires in-game verification.
