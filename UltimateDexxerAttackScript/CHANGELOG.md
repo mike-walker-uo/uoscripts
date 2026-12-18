@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.47 — C# — 2026-12-18
+
+- Bag of Sending now banks the largest gold stack at 95% carry weight, including during combat. It searches nested bags, skips depleted bags and retries when gold remains.
+- Enemy of One now checks the bound creature type, resets mismatches and recognizes Cora’s full title.
+- Line-of-sight checks exclude mobs behind walls from targeting, Honor, movement and Momentum Strike counts.
+
 ## 2026-12-17 — Standalone C# edition and Python updates
 
 ### C# edition

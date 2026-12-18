@@ -10,7 +10,7 @@ Razor Enhanced combat automation for melee, Sampire, Ninja, Archer, Thrower, pet
 
 | Edition | Files | How to start |
 | --- | --- | --- |
-| C# | [AttackScript_MikeWalker.cs](AttackScript_MikeWalker.cs) | Add it to Razor Enhanced’s C# scripts and start it once with Loop off. |
+| C# 1.47 | [AttackScript_MikeWalker.cs](AttackScript_MikeWalker.cs) | Add it to Razor Enhanced’s C# scripts and start it once with Loop off. |
 | Python | [AttackScript_MikeWalker.py](AttackScript_MikeWalker.py) and [AttackScript_MikeWalker_GUMP.py](AttackScript_MikeWalker_GUMP.py) | Put both files in the same folder. Start the attack script first, then start the GUMP in Loop mode. |
 
 ### C# controls
@@ -43,6 +43,7 @@ The GUMP hides options when the character does not meet their skill requirements
 ## Targeting and normal combat
 
 - `AttackRange` controls how far away a mobile may be before the script considers it a target.
+- C# checks line of sight every 200 ms, including for changelings and manual Attack List entries. Mobs behind walls are excluded from targeting, Honor, movement and the count used for Momentum Strike.
 - `NearbyRange` controls the single-target and multi-target combat logic. It can be set wider than melee range; Momentum Strike can hit separated targets.
 - `HonorRange` controls Honor attempts, up to 12 tiles (default 10). Honor runs before optional buffs and pet commands. A fresh ranged attack target gets priority and up to one second for the Honor cursor before its first attack; missing cursors do not stall combat indefinitely. Existing attacks and melee engagement continue immediately. While attacking a damaged target, the script can honor the closest full-health eligible mob. Honor is normally skipped while the Honored buff is active.
 - The script can attack the nearest target, favor a low-health target in a melee group, prioritize changelings, or use the optional smart-target scoring.
@@ -97,6 +98,10 @@ These settings open with Mortal Strike on each target switch. Between Mortal Str
 - **Fight → Flaming Shot** requires 90 base Archery and a target within 10 tiles. Playing the Odds uses a 30-second retry interval.
 
 Available combat options also include Honor, Enemy of One, Divine Fury, Consecrate Weapon, Holy Light, Counter Attack, Confidence, Evasion, Onslaught, Honorable Execution, Curse Weapon and Playing the Odds. Spellweaving support includes Arcane Focus, Summon Fey, Immolating Weapon, Attune Weapon and Thunderstorm.
+
+### Enemy of One in C#
+
+Enable **Fight → EnemyOfOne** to check the creature type shown in the buff against your target. The script leaves a fresh buff alone until the first hit binds it. If the types differ, it toggles the buff off and waits for the icon to disappear before recasting on an eligible target. It recognizes common plurals and both “Cora” and “Cora the Sorceress.” If Razor cannot identify the bound type, the script skips the mismatch check.
 
 ## Low-stamina Divine Fury
 
@@ -157,7 +162,13 @@ The `Slayer` tab manages per-character weapons and talismans for Undead, Repond,
 
 - `MoveArtisToLootBag` (`Artifacts to bag` in C#) scans for the artifacts listed in the script every ten seconds once previous work has finished, then moves them into a selected bag across ticks with 600 ms between moves. Use the GUMP to select a bag inside the backpack. If the saved bag cannot be found, automatic movement pauses and warns you to select a new bag through the GUMP.
 - Chest of Heirlooms items are discovered every ten seconds and dropped onto nearby ground tiles across ticks. Ground-drop attempts are paced 600 ms apart and checked for success; same-graphic decoy items are skipped.
-- Bag of Sending support sends gold to the bank when the character is close to the weight limit and warns about missing bags or low charges.
+- Bag of Sending banks **gold only**. Equipment and other loot stay in your backpack.
+
+### Bag of Sending in C#
+
+Enable **Main → BagOfSending**. At 95% of maximum carry weight or above, the script sends the largest gold stack it can find, even during combat. It waits for casts, targeting and equipment changes to finish. If you remain over the threshold, it checks again after three seconds.
+
+If gold stays in your backpack, open any nested bags containing gold or a Bag of Sending so Razor can see their contents. Check the bag’s charges and available bank space. The script skips bags reported as empty and warns when charges run low.
 
 ## Safety and ignored targets
 

@@ -19,7 +19,7 @@ namespace Razorscripts
 {
     public sealed class Dexxer
     {
-        const string Version = "1.45 C#";
+        const string Version = "1.47 C#";
         sealed class Weapon
         {
             public readonly string Name, Primary, Secondary;
@@ -323,7 +323,7 @@ namespace Razorscripts
             new Option("Main", "AttackBlue", "attack_blues", "if you want attack blue mobs", "", 0, false, "", 0),
             new Option("Main", "AttackRedHumans", "attack_red_humans", "if you want attack red humans. If there are any red players around and you dont want to attack them disable this feature", "", 0, false, "", 0),
             new Option("Main", "Blue changelings", "attack_blue_changelings", "sometimes changelings will mimic you and get blue. If you hunt them in the Twisted Weald activate this feature", "", 0, false, "", 0),
-            new Option("Main", "BagOfSending", "use_bagofsending", "if you have a Bag of Sending the script will automatically send Gold to the bank if you are almost overweight", "", 0, false, "", 0),
+            new Option("Main", "BagOfSending", "use_bagofsending", "At 95% carry weight, bank the largest gold stack, including during combat. Gold only. Open nested bags so Razor can see their contents.", "", 0, false, "", 0),
             new Option("Main", "Artifacts to bag", "use_move_artis", "Move named artifacts from anywhere in your backpack to a selected loot bag. Enabling asks you to target the bag and saves it to the current profile.", "", 0, false, "", 0),
             new Option("Main", "TrappedCrate", "use_trappedcrate", "if you use a Trapped Crate (really useful when paralyzed)", "", 0, false, "", 0),
             new Option("Main", "TownBuff", "use_townbuff", "if you use the Town Buff (City Trade Deal) it will check if its active", "", 0, false, "", 0),
@@ -345,7 +345,7 @@ namespace Razorscripts
             new Option("Magic", "GiftOfLife", "use_giftoflife", "Keep Gift of Life active on yourself outside combat. Requires 38 Spellweaving.", "Spellweaving", 38, false, "", 0),
             new Option("Magic", "GiftOfRenewal", "use_giftofrenewal", "Cast Gift of Renewal on yourself outside combat for healing over time. 180s between attempts.", "Spellweaving", 0, false, "", 0),
             new Option("Magic", "Thunderstorm", "use_thunderstorm", "this feature will cast Thunderstorm if there are more than 3 mobs in Thunderstorm range, but not in melee range", "Spellweaving", 0, false, "", 0),
-            new Option("Fight", "EnemyOfOne", "use_eoo", "this feature will cast Enemy Of One, when there is only one mob or only one type of mobs in range. It will auto deactivate EoO when there are mob groups to avoid increased damage taken.", "Chivalry", 45, false, "", 0),
+            new Option("Fight", "EnemyOfOne", "use_eoo", "Cast Enemy of One for a single mob type. Reset a mismatched buff and turn it off for mixed groups.", "Chivalry", 45, false, "", 0),
             new Option("Fight", "DivineFury", "use_df", "this feature will cast / check for Divine Fury before you attack mobs", "Chivalry", 25, false, "", 0),
             new Option("Fight", "DF Low Stam", "use_df_lowstam", "Opt in to Divine Fury when stamina is below the saved threshold. Independent of DivineFury before attacks.", "Chivalry", 25, false, "", 0),
             new Option("Fight", "ConsWeap", "use_cw", "this feature will cast / check for Consecrated Weapon before you attack mobs", "Chivalry", 15, false, "", 0),
@@ -1025,7 +1025,7 @@ namespace Razorscripts
                 if (!ranged && (Use("move_closer_message") || Use("auto_move_closer"))) radius = Math.Max(radius,3);
                 var filter = new Mobiles.Filter {
                     Enabled = true, RangeMax = radius, IsGhost = 0, IgnorePets = true,
-                    Friend = 0, CheckIgnoreObject = true, Notorieties = new List<byte>{3,4,5,6}
+                    Friend = 0, CheckIgnoreObject = true, CheckLineOfSight = true, Notorieties = new List<byte>{3,4,5,6}
                 };
                 if (cfg.On("attack_blues")) filter.Notorieties.Add(1);
                 cache = new List<Mobile>();
@@ -1056,11 +1056,18 @@ namespace Razorscripts
                             if (cache.All(c => c.Serial != m.Serial)) cache.Add(m);
                         }
                 }
-                foreach (int id in cfg.Include)
+                // Explicit targets bypass normal filters, but walls still block them.
+                if (cfg.Include.Count > 0)
                 {
-                    var m = Mobiles.FindBySerial(id);
-                    if (Live(m) && id != Player.Serial && Dist(m) <= radius && !Friend.IsFriend(id)
-                        && !Player.Pets.Any(p => p.Serial == id) && !cache.Any(c => c.Serial == id)) cache.Add(m);
+                    var extra = new Mobiles.Filter { Enabled = true, CheckLineOfSight = true };
+                    foreach (int id in cfg.Include)
+                    {
+                        var m = Mobiles.FindBySerial(id);
+                        if (Live(m) && id != Player.Serial && Dist(m) <= radius && !Friend.IsFriend(id)
+                            && !Player.Pets.Any(p => p.Serial == id) && !cache.Any(c => c.Serial == id))
+                            extra.Serials.Add(id);
+                    }
+                    if (extra.Serials.Count > 0) cache.AddRange(Mobiles.ApplyFilter(extra).Where(Live));
                 }
             }
             distances.Clear();
@@ -1133,9 +1140,10 @@ namespace Razorscripts
             if (!Busy("cleanup")) { Release(); return; }
             if (!Busy("cursor") && !Target.HasTarget() && cursor == "pet") { Release(); return; }
             if (external || !Target.HasTarget()) return;
-            if (self != Target.HasTarget("Beneficial") || mastery && !Target.HasTarget("Neutral")) return;
+            if (self != Target.HasTarget("Beneficial") ||
+                ((mastery || cursor == "bag") && !Target.HasTarget("Neutral"))) return;
             Mobile m = self || cursor == "bag" ? null : Mobiles.FindBySerial(cursorId);
-            bool valid = self ? !Oath : cursor == "bag" ? InPack(Items.FindBySerial(cursorId)) :
+            bool valid = self ? !Oath : cursor == "bag" ? Use("bagofsending") && SendableGold(Items.FindBySerial(cursorId)) :
                 active && Live(m) && !Oath && Dist(m) >= 0 && (cursor switch {
                     "honor" => Use("honor") && m.HitsMax > 0 && m.Hits == m.HitsMax && Dist(m) <= HonorRange,
                     "pet" => Use("pet_sync") && Dist(m) <= Range,
@@ -1152,6 +1160,7 @@ namespace Razorscripts
             }
             else Target.TargetExecute(cursorId);
             if (Target.HasTarget()) return;
+            if (cursor == "bag") { sentGold = cursorId; Delay("bag",3000); }
             if (cursor == "honor") { honored = cursorId; Log("Honor target sent: " + m.Name); }
             if (cursor == "pet") petTarget = cursorId;
             if (self || mastery) Delay("cast",Recovery);
@@ -1260,6 +1269,7 @@ namespace Razorscripts
         }
         void ResetForMob()
         {
+            resetEnemy = 0;
             foreach (string mode in Modes)
                 foreach (string slot in Slots)
                 {
@@ -1499,6 +1509,79 @@ namespace Razorscripts
             if (Request(reaper ? "reaper" : "flaming_shot",m.Serial,() => Spells.CastMastery(spell),ms+1250))
             { Delay("cast",ms+Recovery); Log(spell); }
         }
+        static string CreatureName(string name)
+        {
+            string text = (name ?? "").Trim().ToLowerInvariant();
+            foreach (string article in new[]{"a ", "an ", "the "})
+                if (text.StartsWith(article, StringComparison.Ordinal))
+                {
+                    text = text.Substring(article.Length);
+                    break;
+                }
+            return new string(text.Where(char.IsLetterOrDigit).ToArray());
+        }
+
+        static string EnemyBinding(BuffInfo info)
+        {
+            // The first hit binds the spell. Some Razor versions expose only
+            // the formatted description, with the type after "anything except".
+            if (info.DescriptionCliloc == 1075902) return "";
+            var match = System.Text.RegularExpressions.Regex.Match(info.Description ?? "",
+                @"(?i)\banything\s+except\s+([^.<\r\n]+)");
+            if (match.Success && !match.Groups[1].Value.Contains("~")) return CreatureName(match.Groups[1].Value);
+            if (info.DescriptionCliloc != 1075654) return "";
+            var args = info.DescriptionArgs;
+            return args != null && args.Count >= 2 ? CreatureName(args[1]) : "";
+        }
+
+        static bool EnemyMatches(string current, string bound)
+        {
+            // Cora's title may be separate from her mobile name.
+            if (current == "cora" && bound == "corathesorceress") return true;
+            if (bound == current || bound == current + "s" || bound == current + "es") return true;
+            return current.EndsWith("y") && bound == current.Substring(0,current.Length-1)+"ies";
+        }
+
+        int resetEnemy;
+        string previousBinding;
+        long mismatchedBuffStart;
+        void EnemyOfOne(Mobile target, List<Mobile> enemies)
+        {
+            const string spell = "Enemy Of One";
+            if (Busy(spell) || Busy("cast")) return;
+            bool single = enemies.Count(x => D(x)<=6) == 1 ||
+                enemies.Where(x=>D(x)<=10).Select(x=>x.MobileID).Distinct().Count() <= 1;
+            if (!Buff(spell))
+            {
+                if (single && (target.Notoriety != 5 || resetEnemy == target.Serial) && target.Hits > 15)
+                    Cast("C",spell,20,500,2500);
+                return;
+            }
+            if (!single)
+            {
+                resetEnemy = 0;
+                Cast("C",spell,20,500,2500);
+                return;
+            }
+
+            var info = Player.GetBuffInfo(spell, false);
+            if (info == null) return;
+            string bound = EnemyBinding(info);
+            string current = CreatureName(target.Name);
+            if (current.Length == 0 || bound.All(char.IsDigit)) return;
+            if (EnemyMatches(current,bound)) { resetEnemy = 0; return; }
+
+            // A boss's display name can differ from its server class. If a
+            // fresh buff binds the same way, avoid toggling it in a loop.
+            if (resetEnemy == target.Serial && previousBinding == bound && mismatchedBuffStart != info.StartTime) return;
+            if (Cast("C",spell,20,500,2500))
+            {
+                resetEnemy = target.Serial;
+                previousBinding = bound;
+                mismatchedBuffStart = info.StartTime;
+            }
+        }
+
         bool guard;
         void SpellsTick(Mobile m, List<Mobile> enemies, bool nearby)
         {
@@ -1511,12 +1594,7 @@ namespace Razorscripts
                 Cast("Necro","Curse Weapon",7,1000);
             if (m != null)
             {
-                if (Use("eoo"))
-                {
-                    bool single = enemies.Count(x => D(x)<=6) == 1 || enemies.Where(x=>D(x)<=10).Select(x=>x.MobileID).Distinct().Count() <= 1;
-                    if (single != Buff("Enemy Of One") && (!single || m.Notoriety != 5 && m.Hits > 15))
-                        Cast("C","Enemy Of One",20,500,2500);
-                }
+                if (Use("eoo")) EnemyOfOne(m, enemies);
                 if (Use("cw") && !Buff("Consecrate Weapon")) Cast("C","Consecrate Weapon",10,500);
                 if (Use("df") && !Buff("Divine Fury")) Cast("C","Divine Fury",15,1000);
                 if (Use("attuneweapon") && !Buff("Attunement")) Cast("W","Attune Weapon",24,1000,120000);
@@ -1678,21 +1756,63 @@ namespace Razorscripts
                 if (count > 0 && count < 100) Say(count + (id == 0x0F3F ? " arrows left" : " bolts left"),33);
             }
         }
-        void SendGold()
+        static IEnumerable<Item> BackpackItems()
         {
-            if (!Use("bagofsending") || !Due("bag",3000)) return;
-            Item bag = Items.FindByName("a bag of sending",-1,Pack,0,false);
-            if (bag == null) { if (Due("bagWarn",10000)) Say("No Bag of Sending!",33); return; }
-            if (Player.Weight >= Player.MaxWeight*.95 && CursorFree)
+            var containers = new List<Item> { Player.Backpack };
+            var seen = new HashSet<int>();
+            for (int index = 0; index < containers.Count; index++)
             {
-                Item gold = Find(0x0EED,0);
-                if (gold != null) Request("bag",gold.Serial,() => Items.UseItem(bag),4000);
+                var container = containers[index];
+                foreach (var i in container.Contains.ToArray())
+                {
+                    if (i == null || i.Deleted || !seen.Add(i.Serial)) continue;
+                    if (i.IsContainer) containers.Add(i);
+                    yield return i;
+                }
             }
-            if (Due("bagWarn",10000))
+        }
+
+        int sentGold;
+        static bool SendableGold(Item item) => item != null && item.ItemID == 0x0EED &&
+            item.Hue == 0 && item.Amount > 0 && InPack(item);
+
+        void SendGold(bool combat)
+        {
+            if (!Use("bagofsending") || Player.MaxWeight <= 0 || equipId != 0 ||
+                Busy("move") || Busy("drink") || Timer.Check("attack_inventory_busy") || !CursorFree) return;
+            bool heavy = Player.Weight >= Player.MaxWeight*.95;
+            // Keep idle supply warnings separate so they never delay a new send.
+            if (heavy ? !Due("bag",3000) : combat || !Due("bagCheck",10000)) return;
+
+            if (heavy && sentGold != 0 && SendableGold(Items.FindBySerial(sentGold)) && Due("sendWarn",10000))
+                Say("Gold still in backpack. Check bag charges and bank space.",33);
+            sentGold = 0;
+            Item bag = null, gold = null;
+            int charges = -1;
+            bool empty = false;
+            foreach (var item in BackpackItems())
             {
-                int charges = (int)Items.GetPropValue(bag,"Charges");
-                if (charges < 4) Say("Bag of Sending: " + charges + " charges left",33);
+                if (heavy && SendableGold(item) && (gold == null || item.Amount > gold.Amount)) gold = item;
+                if (item.ItemID != 0x0E76) continue;
+                var props = item.Properties;
+                // The localized name and charge count have stable property IDs.
+                if (!props.Any(p => p.Number == 1054104) && !item.IsBagOfSending &&
+                    (item.Name ?? "").IndexOf("bag of sending",StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var count = props.FirstOrDefault(p => p.Number == 1060741);
+                if (!int.TryParse(count?.Args, out int left)) left = -1;
+                if (left == 0) { empty = true; continue; }
+                if (bag == null || left > charges) { bag = item; charges = left; }
             }
+            if (bag == null || (heavy && gold == null))
+            {
+                if (Due("bagWarn",10000))
+                    Say(bag == null ? (empty ? "Bag of Sending: no charges left!" : "No Bag of Sending found!") :
+                        "Bag of Sending: no gold found. Open nested bags.",33);
+                return;
+            }
+            if (charges > 0 && charges < 4 && Due("bagWarn",10000))
+                Say("Bag of Sending: " + charges + " charges left",33);
+            if (heavy) Request("bag",gold.Serial,() => Items.UseItem(bag),4000);
         }
         readonly List<int> inspect = new(), move = new();
         static readonly (int X,int Y)[] offsets = { (0,0),(1,0),(0,1),(-1,0),(0,-1),(1,1),(-1,-1),(1,-1),(-1,1) };
@@ -1701,8 +1821,7 @@ namespace Razorscripts
             string.Equals(i.Name?.Trim(),"chest of heirlooms",StringComparison.OrdinalIgnoreCase);
         void Inventory()
         {
-            if (equipId != 0 || Timer.Check("attack_inventory_busy")) return;
-            SendGold();
+            if (equipId != 0 || cursor == "bag" || cursorUsed || Timer.Check("attack_inventory_busy")) return;
             if (Use("dresslist") && cfg.DressName != "" && Due("dress",2500))
             { Dress.ChangeList(cfg.DressName); Dress.DressFStart(); }
             bool sort = Use("move_artis");
@@ -1715,18 +1834,8 @@ namespace Razorscripts
             if (!sort) move.Clear();
             if (inspect.Count == 0 && move.Count == 0 && chest == 0 && Due("inventory",10000))
             {
-                var containers = new List<Item> { Player.Backpack };
-                var seen = new HashSet<int>();
-                for (int index = 0; index < containers.Count; index++)
-                {
-                    var container = containers[index];
-                    foreach (var i in container.Contains.ToArray())
-                    {
-                        if (i == null || i.Deleted || !seen.Add(i.Serial)) continue;
-                        if (i.IsContainer) containers.Add(i);
-                        if (sort || i.ItemID == 0x2811) inspect.Add(i.Serial);
-                    }
-                }
+                foreach (var i in BackpackItems())
+                    if (sort || i.ItemID == 0x2811) inspect.Add(i.Serial);
             }
             if (inspect.Count > 0 && chest == 0)
             {
@@ -1809,6 +1918,7 @@ namespace Razorscripts
             if (enemy != null && Use("pet_sync") && Player.Followers > 0 && petTarget != enemy.Serial &&
                 !Busy("pet") && Request("pet",enemy.Serial,() => Player.ChatSay("all kill"),300)) Delay("pet",2000);
             ReleaseImage(combat);
+            SendGold(combat);
             if (!combat) Inventory();
             if (until.Count > 256 && Due("prune",10000))
                 foreach (string key in until.Where(p => p.Value <= Now).Select(p => p.Key).ToList()) until.Remove(key);
